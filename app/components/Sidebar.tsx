@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Users,
@@ -15,7 +15,7 @@ import {
   Settings,
   Menu,
   X,
-  Bell,
+  LogOut,
 } from "lucide-react";
 
 const navItems = [
@@ -30,7 +30,21 @@ const navItems = [
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
+
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const handleLogout = () => {
+    // Remove authentication token
+    localStorage.removeItem("token");
+
+    // Close mobile sidebar
+    setMobileOpen(false);
+
+    // Redirect to login page
+    router.replace("/login");
+    router.refresh();
+  };
 
   const navigation = (
     <>
@@ -100,6 +114,7 @@ export default function Sidebar() {
         </Link>
       </div>
 
+      {/* Admin Profile and Logout */}
       <div className="border-t border-slate-200 p-4">
         <div className="flex items-center gap-3 rounded-xl bg-slate-50 p-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-700">
@@ -115,6 +130,15 @@ export default function Sidebar() {
             </p>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="mt-3 flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50"
+        >
+          <LogOut size={20} />
+          <span>Logout</span>
+        </button>
       </div>
     </>
   );

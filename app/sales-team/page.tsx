@@ -1,8 +1,9 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import api from "@/lib/api";
 import {
   ArrowLeft,
   Search,
@@ -19,67 +20,37 @@ import {
 } from "lucide-react";
 
 type SalesRep = {
-  id: number;
+  id: string;
+  employeeCode: string;
   name: string;
   email: string;
   phone: string;
   area: string;
+  designation: string;
   target: number;
   achieved: number;
   status: "Active" | "Inactive";
+  joinedAt?: string;
 };
 
-const initialReps: SalesRep[] = [
-  {
-    id: 1,
-    name: "Aarav Sharma",
-    email: "aarav@example.com",
-    phone: "9876543210",
-    area: "Nanded City",
-    target: 500000,
-    achieved: 385000,
-    status: "Active",
-  },
-  {
-    id: 2,
-    name: "Priya Patil",
-    email: "priya@example.com",
-    phone: "9876543211",
-    area: "Vazirabad",
-    target: 400000,
-    achieved: 340000,
-    status: "Active",
-  },
-  {
-    id: 3,
-    name: "Rahul Deshmukh",
-    email: "rahul@example.com",
-    phone: "9876543212",
-    area: "CIDCO",
-    target: 350000,
-    achieved: 210000,
-    status: "Active",
-  },
-  {
-    id: 4,
-    name: "Sneha Kulkarni",
-    email: "sneha@example.com",
-    phone: "9876543213",
-    area: "Taroda",
-    target: 300000,
-    achieved: 120000,
-    status: "Inactive",
-  },
-];
+type SalesRepForm = {
+  employeeCode: string;
+  name: string;
+  email: string;
+  phone: string;
+  area: string;
+  target: string;
+  status: "Active" | "Inactive";
+};
 
-const emptyForm = {
+const emptyForm: SalesRepForm = {
+  employeeCode: "",
   name: "",
   email: "",
   phone: "",
   area: "",
-  target: "",
-  achieved: "0",
-  status: "Active" as SalesRep["status"],
+  target: "0",
+  status: "Active",
 };
 
 const money = (amount: number) =>
@@ -89,16 +60,70 @@ const money = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(amount);
 
+const getErrorMessage = (error: any) =>
+  error?.response?.data?.message ||
+  error?.message ||
+  "Something went wrong. Please try again.";
+
 export default function SalesTeamPage() {
-  const [reps, setReps] = useState(initialReps);
+  const [reps, setReps] = useState<SalesRep[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
+
   const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedRep, setSelectedRep] = useState<SalesRep | null>(null);
   const [deleteRep, setDeleteRep] = useState<SalesRep | null>(null);
-  const [form, setForm] = useState(emptyForm);
+
+  const [form, setForm] = useState<SalesRepForm>(emptyForm);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  // Convert MongoDB response into frontend format
+  const formatMember = (member: any): SalesRep => ({
+    id: member._id,
+    employeeCode: member.employeeCode || "",
+    name: member.name || "",
+    email: member.email || "",
+    phone: member.phone || "",
+    area: member.territory || "",
+    designation: member.designation || "Sales Representative",
+    target: Number(member.monthlyTarget) || 0,
+
+    // Achieved sales is not present in the supplied SalesTeam schema.
+    achieved: Number(member.achieved) || 0,
+
+    status: member.status === "Inactive" ? "Inactive" : "Active",
+    joinedAt: member.joinedAt,
+  });
+
+  // GET: Load sales team from MongoDB
+  const fetchSalesTeam = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await api.get("/sales-team");
+
+      const members = response.data?.data;
+
+      if (!Array.isArray(members)) {
+        throw new Error("Invalid sales team response from server.");
+      }
+
+      setReps(members.map(formatMember));
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchSalesTeam();
+  }, [fetchSalesTeam]);
 
   const filteredReps = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -106,6 +131,7 @@ export default function SalesTeamPage() {
     return reps.filter((rep) => {
       const matchesSearch =
         rep.name.toLowerCase().includes(query) ||
+        rep.employeeCode.toLowerCase().includes(query) ||
         rep.email.toLowerCase().includes(query) ||
         rep.phone.includes(query) ||
         rep.area.toLowerCase().includes(query);
@@ -117,15 +143,22 @@ export default function SalesTeamPage() {
     });
   }, [reps, search, statusFilter]);
 
-  const activeCount = reps.filter((rep) => rep.status === "Active").length;
+  const activeCount = reps.filter(
+    (rep) => rep.status === "Active"
+  ).length;
+
   const totalTarget = reps
     .filter((rep) => rep.status === "Active")
     .reduce((sum, rep) => sum + rep.target, 0);
+
   const totalAchieved = reps
     .filter((rep) => rep.status === "Active")
     .reduce((sum, rep) => sum + rep.achieved, 0);
+
   const overallProgress =
-    totalTarget > 0 ? Math.round((totalAchieved / totalTarget) * 100) : 0;
+    totalTarget > 0
+      ? Math.round((totalAchieved / totalTarget) * 100)
+      : 0;
 
   function openAddForm() {
     setEditingId(null);
@@ -136,96 +169,112 @@ export default function SalesTeamPage() {
 
   function openEditForm(rep: SalesRep) {
     setEditingId(rep.id);
+
     setForm({
+      employeeCode: rep.employeeCode,
       name: rep.name,
       email: rep.email,
       phone: rep.phone,
       area: rep.area,
       target: String(rep.target),
-      achieved: String(rep.achieved),
       status: rep.status,
     });
+
     setError("");
     setShowForm(true);
   }
 
-  function saveRep(event: React.FormEvent<HTMLFormElement>) {
+  // POST / PUT: Save sales team member
+  async function saveRep(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
 
     const target = Number(form.target);
-    const achieved = Number(form.achieved);
-
-    if (!form.name.trim() || !form.area.trim()) {
-      setError("Name aur sales area required hain.");
-      return;
-    }
 
     if (
-      !Number.isFinite(target) ||
-      target <= 0 ||
-      !Number.isFinite(achieved) ||
-      achieved < 0
+      !form.employeeCode.trim() ||
+      !form.name.trim() ||
+      !form.email.trim() ||
+      !form.phone.trim() ||
+      !form.area.trim()
     ) {
-      setError("Valid target aur achieved sales amount enter karo.");
+      setError("All required fields fill karo.");
       return;
     }
 
-    if (form.phone && !/^[0-9+\-\s()]{7,18}$/.test(form.phone)) {
+    if (!Number.isFinite(target) || target < 0) {
+      setError("Valid monthly target enter karo.");
+      return;
+    }
+
+    if (!/^[0-9+\-\s()]{7,18}$/.test(form.phone.trim())) {
       setError("Valid phone number enter karo.");
       return;
     }
 
-    if (editingId !== null) {
-      setReps((current) =>
-        current.map((rep) =>
-          rep.id === editingId
-            ? {
-                ...rep,
-                name: form.name.trim(),
-                email: form.email.trim(),
-                phone: form.phone.trim(),
-                area: form.area.trim(),
-                target,
-                achieved,
-                status: form.status,
-              }
-            : rep
-        )
-      );
-    } else {
-      const nextId = Math.max(0, ...reps.map((rep) => rep.id)) + 1;
+    const payload = {
+      employeeCode: form.employeeCode.trim(),
+      name: form.name.trim(),
+      email: form.email.trim().toLowerCase(),
+      phone: form.phone.trim(),
+      territory: form.area.trim(),
+      designation: "Sales Representative",
+      monthlyTarget: target,
+      assignedCustomers: [],
+      status: form.status,
+    };
 
-      setReps((current) => [
-        {
-          id: nextId,
-          name: form.name.trim(),
-          email: form.email.trim(),
-          phone: form.phone.trim(),
-          area: form.area.trim(),
-          target,
-          achieved,
-          status: form.status,
-        },
-        ...current,
-      ]);
+    try {
+      setSaving(true);
+
+      if (editingId) {
+        // PUT /api/sales-team/:id
+        await api.put(`/sales-team/${editingId}`, payload);
+      } else {
+        // POST /api/sales-team
+        await api.post("/sales-team", payload);
+      }
+
+      await fetchSalesTeam();
+
+      setShowForm(false);
+      setForm(emptyForm);
+      setEditingId(null);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
-
-    setShowForm(false);
-    setForm(emptyForm);
   }
 
-  function confirmDelete() {
+  // DELETE /api/sales-team/:id
+  async function confirmDelete() {
     if (!deleteRep) return;
 
-    setReps((current) =>
-      current.filter((rep) => rep.id !== deleteRep.id)
-    );
-    setDeleteRep(null);
+    try {
+      setDeleting(true);
+
+      await api.delete(`/sales-team/${deleteRep.id}`);
+
+      setReps((current) =>
+        current.filter((rep) => rep.id !== deleteRep.id)
+      );
+
+      if (selectedRep?.id === deleteRep.id) {
+        setSelectedRep(null);
+      }
+
+      setDeleteRep(null);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setDeleting(false);
+    }
   }
 
   function exportCSV() {
     const headers = [
+      "Employee Code",
       "Name",
       "Email",
       "Phone",
@@ -237,19 +286,26 @@ export default function SalesTeamPage() {
     ];
 
     const rows = filteredReps.map((rep) => [
+      rep.employeeCode,
       rep.name,
       rep.email,
       rep.phone,
       rep.area,
       rep.target,
       rep.achieved,
-      Math.round((rep.achieved / rep.target) * 100),
+      rep.target > 0
+        ? Math.round((rep.achieved / rep.target) * 100)
+        : 0,
       rep.status,
     ]);
 
     const csv = [headers, ...rows]
       .map((row) =>
-        row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(",")
+        row
+          .map((value) =>
+            `"${String(value).replace(/"/g, '""')}"`
+          )
+          .join(",")
       )
       .join("\r\n");
 
@@ -263,6 +319,7 @@ export default function SalesTeamPage() {
     anchor.href = url;
     anchor.download = "distribuflow-sales-team.csv";
     anchor.click();
+
     URL.revokeObjectURL(url);
   }
 
@@ -302,6 +359,21 @@ export default function SalesTeamPage() {
       </header>
 
       <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+        {error && !showForm && (
+          <div
+            role="alert"
+            className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
+          >
+            <span>{error}</span>
+            <button
+              onClick={() => setError("")}
+              className="ml-3 font-semibold"
+            >
+              <X size={17} />
+            </button>
+          </div>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <SummaryCard
             title="Total Representatives"
@@ -309,18 +381,21 @@ export default function SalesTeamPage() {
             detail="All team members"
             icon={<Users size={21} />}
           />
+
           <SummaryCard
             title="Active Members"
             value={String(activeCount)}
             detail="Currently active"
             icon={<TrendingUp size={21} />}
           />
+
           <SummaryCard
             title="Monthly Sales Target"
             value={money(totalTarget)}
             detail="Active representatives"
             icon={<Target size={21} />}
           />
+
           <SummaryCard
             title="Target Achievement"
             value={`${overallProgress}%`}
@@ -340,7 +415,8 @@ export default function SalesTeamPage() {
 
             <button
               onClick={exportCSV}
-              className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+              disabled={filteredReps.length === 0}
+              className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Download size={17} />
               Export CSV
@@ -384,10 +460,20 @@ export default function SalesTeamPage() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                {filteredReps.map((rep) => {
-                  const progress = Math.round(
-                    (rep.achieved / rep.target) * 100
-                  );
+                {loading ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-5 py-12 text-center text-slate-500"
+                    >
+                      Loading sales team...
+                    </td>
+                  </tr>
+                ) : filteredReps.map((rep) => {
+                  const progress =
+                    rep.target > 0
+                      ? Math.round((rep.achieved / rep.target) * 100)
+                      : 0;
 
                   return (
                     <tr key={rep.id} className="hover:bg-slate-50/70">
@@ -401,12 +487,13 @@ export default function SalesTeamPage() {
                               .join("")
                               .toUpperCase()}
                           </div>
+
                           <div>
                             <p className="whitespace-nowrap font-semibold">
                               {rep.name}
                             </p>
                             <p className="mt-1 text-xs text-slate-500">
-                              {rep.email || "No email added"}
+                              {rep.employeeCode} · {rep.email}
                             </p>
                           </div>
                         </div>
@@ -415,7 +502,7 @@ export default function SalesTeamPage() {
                       <td className="whitespace-nowrap px-5 py-4">
                         <span className="flex items-center gap-1.5">
                           <MapPin size={15} className="text-slate-400" />
-                          {rep.area}
+                          {rep.area || "Not assigned"}
                         </span>
                       </td>
 
@@ -430,8 +517,11 @@ export default function SalesTeamPage() {
                       <td className="px-5 py-4">
                         <div className="w-32">
                           <div className="mb-1.5 flex justify-between text-xs">
-                            <span className="font-semibold">{progress}%</span>
+                            <span className="font-semibold">
+                              {progress}%
+                            </span>
                           </div>
+
                           <div className="h-2 overflow-hidden rounded-full bg-slate-100">
                             <div
                               className={`h-full rounded-full ${
@@ -460,6 +550,7 @@ export default function SalesTeamPage() {
                           >
                             <Eye size={17} />
                           </button>
+
                           <button
                             title="Edit representative"
                             onClick={() => openEditForm(rep)}
@@ -467,6 +558,7 @@ export default function SalesTeamPage() {
                           >
                             <Pencil size={17} />
                           </button>
+
                           <button
                             title="Delete representative"
                             onClick={() => setDeleteRep(rep)}
@@ -480,7 +572,7 @@ export default function SalesTeamPage() {
                   );
                 })}
 
-                {filteredReps.length === 0 && (
+                {!loading && filteredReps.length === 0 && (
                   <tr>
                     <td
                       colSpan={7}
@@ -505,14 +597,13 @@ export default function SalesTeamPage() {
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
               <div>
                 <h2 className="text-lg font-bold">
-                  {editingId !== null
-                    ? "Edit Representative"
-                    : "Add Representative"}
+                  {editingId ? "Edit Representative" : "Add Representative"}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
                   Enter team member details and sales targets.
                 </p>
               </div>
+
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
@@ -524,6 +615,18 @@ export default function SalesTeamPage() {
             </div>
 
             <div className="grid gap-4 p-5 sm:grid-cols-2">
+              <Field label="Employee Code">
+                <input
+                  required
+                  value={form.employeeCode}
+                  onChange={(event) =>
+                    setForm({ ...form, employeeCode: event.target.value })
+                  }
+                  placeholder="e.g. EMP001"
+                  className="field"
+                />
+              </Field>
+
               <Field label="Full Name">
                 <input
                   required
@@ -539,6 +642,7 @@ export default function SalesTeamPage() {
               <Field label="Email">
                 <input
                   type="email"
+                  required
                   value={form.email}
                   onChange={(event) =>
                     setForm({ ...form, email: event.target.value })
@@ -550,6 +654,7 @@ export default function SalesTeamPage() {
 
               <Field label="Phone Number">
                 <input
+                  required
                   value={form.phone}
                   onChange={(event) =>
                     setForm({ ...form, phone: event.target.value })
@@ -575,26 +680,12 @@ export default function SalesTeamPage() {
                 <input
                   type="number"
                   required
-                  min="1"
+                  min="0"
                   value={form.target}
                   onChange={(event) =>
                     setForm({ ...form, target: event.target.value })
                   }
                   placeholder="500000"
-                  className="field"
-                />
-              </Field>
-
-              <Field label="Achieved Sales (₹)">
-                <input
-                  type="number"
-                  required
-                  min="0"
-                  value={form.achieved}
-                  onChange={(event) =>
-                    setForm({ ...form, achieved: event.target.value })
-                  }
-                  placeholder="0"
                   className="field"
                 />
               </Field>
@@ -629,15 +720,22 @@ export default function SalesTeamPage() {
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
+                disabled={saving}
                 className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold"
               >
                 Cancel
               </button>
+
               <button
                 type="submit"
-                className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                disabled={saving}
+                className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {editingId !== null ? "Save Changes" : "Add Representative"}
+                {saving
+                  ? "Saving..."
+                  : editingId
+                    ? "Save Changes"
+                    : "Add Representative"}
               </button>
             </div>
           </form>
@@ -652,8 +750,11 @@ export default function SalesTeamPage() {
                 <p className="text-xs font-semibold uppercase tracking-wide text-blue-600">
                   Representative details
                 </p>
-                <h2 className="mt-1 text-lg font-bold">{selectedRep.name}</h2>
+                <h2 className="mt-1 text-lg font-bold">
+                  {selectedRep.name}
+                </h2>
               </div>
+
               <button
                 onClick={() => setSelectedRep(null)}
                 aria-label="Close details"
@@ -664,9 +765,11 @@ export default function SalesTeamPage() {
             </div>
 
             <div className="space-y-4 p-5">
+              <Detail label="Employee code" value={selectedRep.employeeCode} />
+              <Detail label="Designation" value={selectedRep.designation} />
               <Detail label="Email" value={selectedRep.email || "Not provided"} />
               <Detail label="Phone" value={selectedRep.phone || "Not provided"} />
-              <Detail label="Sales area" value={selectedRep.area} />
+              <Detail label="Sales area" value={selectedRep.area || "Not assigned"} />
               <Detail label="Monthly target" value={money(selectedRep.target)} />
               <Detail label="Achieved sales" value={money(selectedRep.achieved)} />
               <Detail
@@ -675,9 +778,21 @@ export default function SalesTeamPage() {
               />
               <Detail
                 label="Achievement"
-                value={`${Math.round((selectedRep.achieved / selectedRep.target) * 100)}%`}
+                value={`${
+                  selectedRep.target > 0
+                    ? Math.round((selectedRep.achieved / selectedRep.target) * 100)
+                    : 0
+                }%`}
               />
               <Detail label="Status" value={selectedRep.status} />
+              <Detail
+                label="Joined date"
+                value={
+                  selectedRep.joinedAt
+                    ? new Date(selectedRep.joinedAt).toLocaleDateString("en-IN")
+                    : "Not available"
+                }
+              />
             </div>
 
             <div className="flex justify-end border-t border-slate-100 p-5">
@@ -698,24 +813,34 @@ export default function SalesTeamPage() {
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-red-600">
               <Trash2 size={22} />
             </div>
-            <h2 className="text-lg font-bold">Delete representative?</h2>
+
+            <h2 className="text-lg font-bold">
+              Delete representative?
+            </h2>
+
             <p className="mt-2 text-sm leading-6 text-slate-500">
               Are you sure you want to delete{" "}
-              <strong className="text-slate-700">{deleteRep.name}</strong>?
-              This removes the record from this demo page.
+              <strong className="text-slate-700">
+                {deleteRep.name}
+              </strong>
+              ? This action removes the record from the database.
             </p>
+
             <div className="mt-6 flex justify-end gap-3">
               <button
                 onClick={() => setDeleteRep(null)}
+                disabled={deleting}
                 className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold"
               >
                 Cancel
               </button>
+
               <button
                 onClick={confirmDelete}
-                className="rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700"
+                disabled={deleting}
+                className="rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-60"
               >
-                Delete
+                {deleting ? "Deleting..." : "Delete"}
               </button>
             </div>
           </div>
@@ -740,7 +865,9 @@ function SummaryCard({
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-slate-500">{title}</p>
-        <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">{icon}</div>
+        <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">
+          {icon}
+        </div>
       </div>
       <p className="mt-4 text-2xl font-bold">{value}</p>
       <p className="mt-2 text-xs text-slate-500">{detail}</p>
@@ -776,7 +903,13 @@ function Field({
   );
 }
 
-function Detail({ label, value }: { label: string; value: string }) {
+function Detail({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}) {
   return (
     <div className="flex flex-wrap justify-between gap-2 text-sm">
       <span className="text-slate-500">{label}</span>

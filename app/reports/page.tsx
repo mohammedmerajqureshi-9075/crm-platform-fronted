@@ -1,18 +1,20 @@
 
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   Download,
-  TrendingUp,
+  RefreshCw,
   IndianRupee,
   ShoppingCart,
   Users,
-  CreditCard,
   Package,
+  FileText,
+  AlertCircle,
 } from "lucide-react";
+
 import {
   ResponsiveContainer,
   AreaChart,
@@ -29,119 +31,244 @@ import {
   Legend,
 } from "recharts";
 
-type Range = "7 days" | "30 days" | "90 days";
+import api from "@/lib/api";
 
-const salesData: Record<Range, { label: string; sales: number; orders: number }[]> = {
-  "7 days": [
-    { label: "Mon", sales: 18000, orders: 12 },
-    { label: "Tue", sales: 24000, orders: 16 },
-    { label: "Wed", sales: 21000, orders: 14 },
-    { label: "Thu", sales: 32000, orders: 20 },
-    { label: "Fri", sales: 28000, orders: 18 },
-    { label: "Sat", sales: 39000, orders: 25 },
-    { label: "Sun", sales: 35000, orders: 22 },
-  ],
-  "30 days": [
-    { label: "Week 1", sales: 125000, orders: 82 },
-    { label: "Week 2", sales: 148000, orders: 95 },
-    { label: "Week 3", sales: 136000, orders: 88 },
-    { label: "Week 4", sales: 175000, orders: 112 },
-  ],
-  "90 days": [
-    { label: "Aug", sales: 410000, orders: 265 },
-    { label: "Sep", sales: 465000, orders: 302 },
-    { label: "Oct", sales: 584000, orders: 377 },
-  ],
+type DashboardReport = {
+  totalCustomers: number;
+  activeProducts: number;
+  totalInvoices: number;
+  activeSalesMembers: number;
+  invoicedAmount: number;
+  invoicePaidAmount: number;
+  outstandingAmount: number;
+  recordedPayments: number;
+  completedPaymentCount: number;
+  recentInvoices: any[];
 };
 
-const topProducts = [
-  { name: "Cold Drinks", sales: 145000, units: 1250 },
-  { name: "Packaged Snacks", sales: 112000, units: 980 },
-  { name: "Bottled Water", sales: 98000, units: 1600 },
-  { name: "Dairy Products", sales: 76000, units: 620 },
-  { name: "Biscuits", sales: 53000, units: 740 },
-];
+type SalesReport = {
+  month: string;
+  invoiceCount: number;
+  salesAmount: number;
+  paidAmount: number;
+};
 
-const initialTeam = [
-  { name: "Aarav Sharma", target: 500000, achieved: 385000 },
-  { name: "Priya Patil", target: 400000, achieved: 340000 },
-  { name: "Rahul Deshmukh", target: 350000, achieved: 210000 },
-  { name: "Sneha Kulkarni", target: 300000, achieved: 120000 },
-];
+type ProductReport = {
+  productId: string;
+  productName: string;
+  sku?: string;
+  totalQuantity: number;
+  salesAmount: number;
+};
 
-const invoiceData = [
-  { name: "Paid", value: 68, color: "#10b981" },
-  { name: "Pending", value: 22, color: "#f59e0b" },
-  { name: "Overdue", value: 10, color: "#ef4444" },
-];
+type PaymentsReport = {
+  completed: {
+    count: number;
+    amount: number;
+  };
+  reversed: {
+    count: number;
+    amount: number;
+  };
+};
 
-const paymentData = [
-  { mode: "UPI", amount: 145000 },
-  { mode: "Cash", amount: 95000 },
-  { mode: "Bank", amount: 180000 },
-  { mode: "Cheque", amount: 45000 },
-];
+type ReportType =
+  | "Sales Overview"
+  | "Top Products"
+  | "Payments"
+  | "Dashboard";
 
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     maximumFractionDigits: 0,
-  }).format(amount);
+  }).format(Number(amount) || 0);
+
+const COLORS = ["#10b981", "#ef4444"];
+
+function getData(response: any) {
+  return response?.data?.data;
+}
 
 export default function ReportsPage() {
-  const [range, setRange] = useState<Range>("30 days");
-  const [reportType, setReportType] = useState("Sales Overview");
+  const [dashboard, setDashboard] = useState<DashboardReport | null>(null);
+  const [sales, setSales] = useState<SalesReport[]>([]);
+  const [products, setProducts] = useState<ProductReport[]>([]);
+  const [payments, setPayments] = useState<PaymentsReport | null>(null);
 
-  const currentSales = useMemo(() => salesData[range], [range]);
+  const [reportType, setReportType] =
+    useState<ReportType>("Sales Overview");
 
-  const totalSales = currentSales.reduce((sum, item) => sum + item.sales, 0);
-  const totalOrders = currentSales.reduce((sum, item) => sum + item.orders, 0);
-  const averageOrderValue = totalOrders ? totalSales / totalOrders : 0;
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [lastUpdated, setLastUpdated] = useState("");
 
-  const teamTotal = initialTeam.reduce((sum, member) => sum + member.achieved, 0);
-  const teamTarget = initialTeam.reduce((sum, member) => sum + member.target, 0);
-  const teamProgress = teamTarget
-    ? Math.round((teamTotal / teamTarget) * 100)
+  const loadReports = useCallback(async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const results = await Promise.allSettled([
+        api.get("/reports/dashboard"),
+        api.get("/reports/sales"),
+        api.get("/reports/payments"),
+        api.get("/reports/top-products"),
+      ]);
+
+      const errors: string[] = [];
+
+      // Dashboard
+      if (results[0].status === "fulfilled") {
+        setDashboard(getData(results[0].value) ?? null);
+      } else {
+        errors.push("Dashboard report");
+      }
+
+      // Monthly sales
+      if (results[1].status === "fulfilled") {
+        const data = getData(results[1].value);
+        setSales(Array.isArray(data) ? data : []);
+      } else {
+        errors.push("Sales report");
+      }
+
+      // Payment summary
+      if (results[2].status === "fulfilled") {
+        setPayments(getData(results[2].value) ?? null);
+      } else {
+        errors.push("Payments report");
+      }
+
+      // Top products
+      if (results[3].status === "fulfilled") {
+        const data = getData(results[3].value);
+        setProducts(Array.isArray(data) ? data : []);
+      } else {
+        errors.push("Top products report");
+      }
+
+      if (errors.length) {
+        setError(
+          `Unable to load: ${errors.join(", ")}. Please check backend APIs.`
+        );
+      } else {
+        setLastUpdated(new Date().toLocaleString("en-IN"));
+      }
+    } catch (err: any) {
+      setError(
+        err?.response?.data?.message ||
+          "Reports load nahi ho paaye. Backend connection check karein."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadReports();
+  }, [loadReports]);
+
+  // Calculate real sales totals
+  const totalSales = useMemo(
+    () => sales.reduce((sum, item) => sum + Number(item.salesAmount || 0), 0),
+    [sales]
+  );
+
+  const totalOrders = useMemo(
+    () => sales.reduce((sum, item) => sum + Number(item.invoiceCount || 0), 0),
+    [sales]
+  );
+
+  const totalPaid = useMemo(
+    () => sales.reduce((sum, item) => sum + Number(item.paidAmount || 0), 0),
+    [sales]
+  );
+
+  const averageOrderValue = totalOrders
+    ? totalSales / totalOrders
     : 0;
 
+  const paymentChart = [
+    {
+      name: "Completed",
+      value: Number(payments?.completed?.amount || 0),
+    },
+    {
+      name: "Reversed",
+      value: Number(payments?.reversed?.amount || 0),
+    },
+  ].filter((item) => item.value > 0);
+
+  // CSV Export
   function exportReport() {
-    let headers: string[];
-    let rows: (string | number)[][];
+    let headers: string[] = [];
+    let rows: (string | number)[][] = [];
 
     if (reportType === "Sales Overview") {
-      headers = ["Period", "Sales Amount", "Orders"];
-      rows = currentSales.map((item) => [
-        item.label,
-        item.sales,
-        item.orders,
+      headers = ["Month", "Invoices", "Sales Amount", "Paid Amount"];
+
+      rows = sales.map((item) => [
+        item.month,
+        item.invoiceCount,
+        item.salesAmount,
+        item.paidAmount,
       ]);
-    } else if (reportType === "Top Products") {
-      headers = ["Product", "Sales Amount", "Units Sold"];
-      rows = topProducts.map((item) => [
-        item.name,
-        item.sales,
-        item.units,
+    }
+
+    if (reportType === "Top Products") {
+      headers = ["Product", "SKU", "Quantity Sold", "Sales Amount"];
+
+      rows = products.map((item) => [
+        item.productName,
+        item.sku || "",
+        item.totalQuantity,
+        item.salesAmount,
       ]);
-    } else if (reportType === "Sales Team") {
-      headers = ["Representative", "Target", "Achieved", "Achievement %"];
-      rows = initialTeam.map((member) => [
-        member.name,
-        member.target,
-        member.achieved,
-        Math.round((member.achieved / member.target) * 100),
-      ]);
-    } else if (reportType === "Payment Methods") {
-      headers = ["Payment Method", "Amount"];
-      rows = paymentData.map((item) => [item.mode, item.amount]);
-    } else {
-      headers = ["Invoice Status", "Share %"];
-      rows = invoiceData.map((item) => [item.name, item.value]);
+    }
+
+    if (reportType === "Payments") {
+      headers = ["Payment Status", "Count", "Amount"];
+
+      rows = [
+        [
+          "Completed",
+          payments?.completed?.count || 0,
+          payments?.completed?.amount || 0,
+        ],
+        [
+          "Reversed",
+          payments?.reversed?.count || 0,
+          payments?.reversed?.amount || 0,
+        ],
+      ];
+    }
+
+    if (reportType === "Dashboard" && dashboard) {
+      headers = ["Metric", "Value"];
+
+      rows = [
+        ["Total Customers", dashboard.totalCustomers],
+        ["Active Products", dashboard.activeProducts],
+        ["Total Invoices", dashboard.totalInvoices],
+        ["Active Sales Members", dashboard.activeSalesMembers],
+        ["Invoiced Amount", dashboard.invoicedAmount],
+        ["Paid Amount", dashboard.invoicePaidAmount],
+        ["Outstanding Amount", dashboard.outstandingAmount],
+        ["Recorded Payments", dashboard.recordedPayments],
+      ];
+    }
+
+    if (!rows.length) {
+      setError("Export ke liye report data available nahi hai.");
+      return;
     }
 
     const csv = [headers, ...rows]
       .map((row) =>
-        row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(",")
+        row
+          .map((value) => `"${String(value).replace(/"/g, '""')}"`)
+          .join(",")
       )
       .join("\r\n");
 
@@ -156,18 +283,20 @@ export default function ReportsPage() {
     anchor.download = `distribuflow-${reportType
       .toLowerCase()
       .replace(/\s+/g, "-")}.csv`;
+
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-800">
+      {/* Header */}
       <header className="border-b border-slate-200 bg-white px-4 py-5 sm:px-8">
         <div className="mx-auto flex max-w-7xl items-center gap-3">
           <Link
             href="/"
-            aria-label="Back to dashboard"
             className="rounded-lg border border-slate-200 p-2 hover:bg-slate-50"
+            aria-label="Back to dashboard"
           >
             <ArrowLeft size={19} />
           </Link>
@@ -176,306 +305,399 @@ export default function ReportsPage() {
             <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">
               DistribuFlow CRM
             </p>
+
             <h1 className="mt-1 text-xl font-bold sm:text-2xl">
               Reports & Analytics
             </h1>
+
             <p className="mt-1 text-sm text-slate-500">
-              Understand sales, collections and team performance.
+              Real-time business reports from your CRM database.
             </p>
           </div>
 
           <button
+            onClick={loadReports}
+            disabled={loading}
+            className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw size={16} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+
+          <button
             onClick={exportReport}
-            className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 sm:px-4"
+            disabled={loading}
+            className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
           >
             <Download size={17} />
-            <span className="hidden sm:inline">Export Report</span>
-            <span className="sm:hidden">Export</span>
+            <span className="hidden sm:inline">Export</span>
           </button>
         </div>
       </header>
 
       <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+        {/* Errors */}
+        {error && (
+          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            <AlertCircle size={19} className="shrink-0" />
+            {error}
+          </div>
+        )}
+
+        {loading && (
+          <div className="rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-700">
+            Loading reports from CRM backend...
+          </div>
+        )}
+
+        {/* Report selector */}
         <section className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-bold">Analytics Overview</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Select a period to update the sales chart and summary.
+              Select report type to export actual database records.
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {(["7 days", "30 days", "90 days"] as Range[]).map((item) => (
-              <button
-                key={item}
-                onClick={() => setRange(item)}
-                className={`rounded-lg px-4 py-2 text-sm font-semibold ${
-                  range === item
-                    ? "bg-blue-600 text-white"
-                    : "border border-slate-200 text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                {item}
-              </button>
-            ))}
-          </div>
+          <select
+            value={reportType}
+            onChange={(e) => setReportType(e.target.value as ReportType)}
+            className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm"
+          >
+            <option>Sales Overview</option>
+            <option>Top Products</option>
+            <option>Payments</option>
+            <option>Dashboard</option>
+          </select>
         </section>
 
+        {/* Dashboard metrics */}
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard
-            title="Sales in Selected Period"
-            value={money(totalSales)}
-            detail={`${range} sample sales`}
-            icon={<IndianRupee size={21} />}
-          />
-          <MetricCard
-            title="Orders"
-            value={totalOrders.toLocaleString("en-IN")}
-            detail="Orders in selected period"
-            icon={<ShoppingCart size={21} />}
-          />
-          <MetricCard
-            title="Average Order Value"
-            value={money(averageOrderValue)}
-            detail="Sales ÷ orders"
-            icon={<TrendingUp size={21} />}
-          />
-          <MetricCard
-            title="Team Target Achieved"
-            value={`${teamProgress}%`}
-            detail={`${money(teamTotal)} achieved of ${money(teamTarget)}`}
+            title="Total Customers"
+            value={dashboard?.totalCustomers ?? 0}
+            detail="Registered customers"
             icon={<Users size={21} />}
+          />
+
+          <MetricCard
+            title="Active Products"
+            value={dashboard?.activeProducts ?? 0}
+            detail="Available products"
+            icon={<Package size={21} />}
+          />
+
+          <MetricCard
+            title="Total Invoices"
+            value={dashboard?.totalInvoices ?? 0}
+            detail="Non-cancelled invoices"
+            icon={<FileText size={21} />}
+          />
+
+          <MetricCard
+            title="Recorded Payments"
+            value={money(dashboard?.recordedPayments ?? 0)}
+            detail={`${dashboard?.completedPaymentCount ?? 0} completed payments`}
+            icon={<IndianRupee size={21} />}
           />
         </section>
 
+        {/* Sales KPI */}
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <MetricCard
+            title="Total Sales"
+            value={money(totalSales)}
+            detail="Current calendar year"
+            icon={<IndianRupee size={21} />}
+          />
+
+          <MetricCard
+            title="Invoices Issued"
+            value={totalOrders}
+            detail="Current calendar year"
+            icon={<ShoppingCart size={21} />}
+          />
+
+          <MetricCard
+            title="Average Invoice Value"
+            value={money(averageOrderValue)}
+            detail="Sales divided by invoices"
+            icon={<FileText size={21} />}
+          />
+
+          <MetricCard
+            title="Outstanding Amount"
+            value={money(dashboard?.outstandingAmount ?? 0)}
+            detail="Unpaid invoice balance"
+            icon={<IndianRupee size={21} />}
+          />
+        </section>
+
+        {/* Sales chart */}
         <section className="grid gap-6 xl:grid-cols-3">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 xl:col-span-2">
-            <div className="mb-5">
-              <h2 className="font-bold">Sales Performance</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Revenue across the selected period.
-              </p>
-            </div>
+            <h2 className="font-bold">Monthly Sales Performance</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Real invoice sales from the current calendar year.
+            </p>
 
-            <div className="h-72 w-full">
+            <div className="mt-5 h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={currentSales}>
+                <AreaChart data={sales}>
                   <defs>
-                    <linearGradient id="salesGradient" x1="0" y1="0" x2="0" y2="1">
+                    <linearGradient
+                      id="salesGradient"
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
                       <stop offset="5%" stopColor="#2563eb" stopOpacity={0.22} />
                       <stop offset="95%" stopColor="#2563eb" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                  <XAxis dataKey="label" tickLine={false} axisLine={false} />
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(value) => `₹${Number(value) / 1000}k`}
-                    width={55}
+
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke="#e2e8f0"
                   />
-                  <Tooltip formatter={(value) => money(Number(value))} />
+
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    tickFormatter={(value) => `₹${Number(value) / 1000}k`}
+                    width={65}
+                  />
+
+                  <Tooltip
+                    formatter={(value) => money(Number(value))}
+                  />
+
+                  <Legend />
+
                   <Area
                     type="monotone"
-                    dataKey="sales"
+                    dataKey="salesAmount"
                     name="Sales"
                     stroke="#2563eb"
                     strokeWidth={2.5}
                     fill="url(#salesGradient)"
+                  />
+
+                  <Area
+                    type="monotone"
+                    dataKey="paidAmount"
+                    name="Paid"
+                    stroke="#10b981"
+                    strokeWidth={2}
+                    fill="transparent"
                   />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </div>
 
+          {/* Payments */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-            <h2 className="font-bold">Invoice Status</h2>
+            <h2 className="font-bold">Payment Summary</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Illustrative invoice distribution.
+              Actual payment status from database.
             </p>
 
-            <div className="h-60 w-full">
+            <div className="mt-5 h-60">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={invoiceData}
+                    data={paymentChart}
                     dataKey="value"
                     nameKey="name"
-                    innerRadius={58}
+                    innerRadius={55}
                     outerRadius={85}
                     paddingAngle={4}
                   >
-                    {invoiceData.map((item) => (
-                      <Cell key={item.name} fill={item.color} />
+                    {paymentChart.map((item, index) => (
+                      <Cell
+                        key={item.name}
+                        fill={COLORS[index % COLORS.length]}
+                      />
                     ))}
                   </Pie>
-                  <Tooltip formatter={(value) => `${value}%`} />
+
+                  <Tooltip
+                    formatter={(value) => money(Number(value))}
+                  />
+
+                  <Legend />
                 </PieChart>
               </ResponsiveContainer>
             </div>
 
-            <div className="space-y-3">
-              {invoiceData.map((item) => (
-                <div key={item.name} className="flex items-center justify-between text-sm">
-                  <span className="flex items-center gap-2">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    {item.name}
-                  </span>
-                  <span className="font-semibold">{item.value}%</span>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span>Completed</span>
+                <strong>
+                  {payments?.completed?.count ?? 0} records
+                </strong>
+              </div>
+
+              <div className="flex justify-between">
+                <span>Reversed</span>
+                <strong>
+                  {payments?.reversed?.count ?? 0} records
+                </strong>
+              </div>
+
+              <div className="border-t pt-3">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Completed amount</span>
+                  <strong className="text-emerald-600">
+                    {money(payments?.completed?.amount ?? 0)}
+                  </strong>
                 </div>
-              ))}
+              </div>
             </div>
           </div>
         </section>
 
-        <section className="grid gap-6 xl:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-            <div className="mb-5">
-              <h2 className="font-bold">Top Selling Products</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Sample sales by product category.
-              </p>
-            </div>
-
-            <div className="h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={topProducts} margin={{ left: 4, right: 8 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                  <XAxis
-                    dataKey="name"
-                    tickLine={false}
-                    axisLine={false}
-                    interval={0}
-                    angle={-15}
-                    textAnchor="end"
-                    height={65}
-                    tick={{ fontSize: 10 }}
-                  />
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(value) => `₹${Number(value) / 1000}k`}
-                  />
-                  <Tooltip formatter={(value) => money(Number(value))} />
-                  <Bar dataKey="sales" name="Sales" fill="#2563eb" radius={[5, 5, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+        {/* Top products */}
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <div className="mb-5">
+            <h2 className="font-bold">Top Selling Products</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              Top 10 products based on invoice quantities.
+            </p>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-            <div className="mb-5">
-              <h2 className="font-bold">Sales Team Performance</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Achieved sales compared with individual targets.
-              </p>
-            </div>
+          <div className="h-72 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={products}
+                margin={{ left: 5, right: 10, bottom: 10 }}
+              >
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  vertical={false}
+                  stroke="#e2e8f0"
+                />
 
-            <div className="space-y-5">
-              {initialTeam.map((member) => {
-                const progress = Math.round(
-                  (member.achieved / member.target) * 100
-                );
+                <XAxis
+                  dataKey="productName"
+                  tick={{ fontSize: 10 }}
+                  interval={0}
+                  angle={-15}
+                  textAnchor="end"
+                  height={65}
+                />
 
-                return (
-                  <div key={member.name}>
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-sm font-medium">{member.name}</span>
-                      <span className="text-xs text-slate-500">
-                        {money(member.achieved)} / {money(member.target)}
-                      </span>
-                    </div>
-                    <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-blue-600"
-                        style={{ width: `${Math.min(progress, 100)}%` }}
-                      />
-                    </div>
-                    <p className="mt-1 text-right text-xs font-semibold text-slate-500">
-                      {progress}% achieved
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </section>
+                <YAxis />
+                <Tooltip
+                  formatter={(value) => money(Number(value))}
+                />
 
-        <section className="grid gap-6 xl:grid-cols-2">
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-            <div className="mb-4 flex items-center gap-3">
-              <div className="rounded-lg bg-indigo-50 p-2.5 text-indigo-600">
-                <CreditCard size={21} />
-              </div>
-              <div>
-                <h2 className="font-bold">Payment Methods</h2>
-                <p className="text-sm text-slate-500">Sample collection breakdown</p>
-              </div>
-            </div>
+                <Legend />
 
-            <div className="space-y-4">
-              {paymentData.map((item) => {
-                const maxAmount = Math.max(...paymentData.map((row) => row.amount));
-                const percent = (item.amount / maxAmount) * 100;
-
-                return (
-                  <div key={item.mode}>
-                    <div className="mb-1.5 flex justify-between text-sm">
-                      <span>{item.mode}</span>
-                      <span className="font-semibold">{money(item.amount)}</span>
-                    </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                      <div
-                        className="h-full rounded-full bg-indigo-500"
-                        style={{ width: `${percent}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                <Bar
+                  dataKey="salesAmount"
+                  name="Sales Amount"
+                  fill="#2563eb"
+                  radius={[5, 5, 0, 0]}
+                />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-amber-50 p-2.5 text-amber-600">
-                <Package size={21} />
-              </div>
-              <div>
-                <h2 className="font-bold">Product Sales Summary</h2>
-                <p className="text-sm text-slate-500">
-                  Product category totals for the demo.
-                </p>
-              </div>
-            </div>
+          <div className="mt-6 overflow-x-auto">
+            <table className="w-full min-w-[600px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="p-3">Product</th>
+                  <th className="p-3">SKU</th>
+                  <th className="p-3">Quantity Sold</th>
+                  <th className="p-3">Sales Amount</th>
+                </tr>
+              </thead>
 
-            <div className="mt-5 divide-y divide-slate-100">
-              {topProducts.map((product) => (
-                <div
-                  key={product.name}
-                  className="flex items-center justify-between gap-4 py-3"
-                >
-                  <div>
-                    <p className="text-sm font-semibold">{product.name}</p>
-                    <p className="mt-1 text-xs text-slate-500">
-                      {product.units.toLocaleString("en-IN")} units sold
-                    </p>
-                  </div>
-                  <p className="whitespace-nowrap text-sm font-bold">
-                    {money(product.sales)}
-                  </p>
-                </div>
-              ))}
-            </div>
+              <tbody className="divide-y divide-slate-100">
+                {products.map((product, index) => (
+                  <tr key={product.productId || index}>
+                    <td className="p-3 font-medium">
+                      {product.productName}
+                    </td>
+                    <td className="p-3">{product.sku || "—"}</td>
+                    <td className="p-3">
+                      {product.totalQuantity}
+                    </td>
+                    <td className="p-3 font-semibold">
+                      {money(product.salesAmount)}
+                    </td>
+                  </tr>
+                ))}
+
+                {!loading && products.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="p-8 text-center text-slate-500">
+                      No product sales found.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </section>
 
-        <p className="text-center text-xs leading-5 text-slate-500">
-          Demo analytics only. Reports currently use sample data and are not
-          connected to your customers, invoices, products or payments.
+        {/* Recent invoices */}
+        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+          <h2 className="font-bold">Recent Invoices</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Latest five invoices from your CRM.
+          </p>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[600px] text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="p-3">Invoice</th>
+                  <th className="p-3">Customer</th>
+                  <th className="p-3">Amount</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Payment</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100">
+                {(dashboard?.recentInvoices || []).map((invoice) => (
+                  <tr key={invoice._id}>
+                    <td className="p-3 font-semibold">
+                      {invoice.invoiceNumber}
+                    </td>
+                    <td className="p-3">
+                      {invoice.customer?.name || "—"}
+                    </td>
+                    <td className="p-3">
+                      {money(invoice.totalAmount)}
+                    </td>
+                    <td className="p-3">{invoice.status}</td>
+                    <td className="p-3">{invoice.paymentStatus}</td>
+                  </tr>
+                ))}
+
+                {!loading &&
+                  dashboard?.recentInvoices?.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-8 text-center text-slate-500">
+                        No recent invoices found.
+                      </td>
+                    </tr>
+                  )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <p className="text-center text-xs text-slate-500">
+          {lastUpdated
+            ? `Last updated: ${lastUpdated}`
+            : "Reports are loaded from the CRM backend."}
         </p>
       </div>
     </main>
@@ -489,7 +711,7 @@ function MetricCard({
   icon,
 }: {
   title: string;
-  value: string;
+  value: string | number;
   detail: string;
   icon: React.ReactNode;
 }) {
@@ -497,8 +719,11 @@ function MetricCard({
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between">
         <p className="text-sm font-medium text-slate-500">{title}</p>
-        <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">{icon}</div>
+        <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">
+          {icon}
+        </div>
       </div>
+
       <p className="mt-4 text-2xl font-bold">{value}</p>
       <p className="mt-2 text-xs text-slate-500">{detail}</p>
     </div>

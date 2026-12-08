@@ -1,8 +1,10 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import api from "@/lib/api";
+
 import {
   ArrowLeft,
   Building2,
@@ -31,6 +33,13 @@ type BusinessSettings = {
   paymentTerms: string;
 };
 
+type NotificationSettings = {
+  lowStock: boolean;
+  pendingPayments: boolean;
+  invoiceUpdates: boolean;
+  salesReports: boolean;
+};
+
 const defaultSettings: BusinessSettings = {
   businessName: "DistribuFlow Distributors",
   ownerName: "Business Owner",
@@ -48,33 +57,130 @@ const defaultSettings: BusinessSettings = {
   paymentTerms: "15",
 };
 
+const defaultNotifications: NotificationSettings = {
+  lowStock: true,
+  pendingPayments: true,
+  invoiceUpdates: true,
+  salesReports: false,
+};
+
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState("Business Profile");
   const [settings, setSettings] = useState(defaultSettings);
-  const [notifications, setNotifications] = useState({
-    lowStock: true,
-    pendingPayments: true,
-    invoiceUpdates: true,
-    salesReports: false,
-  });
+  const [notifications, setNotifications] =
+    useState<NotificationSettings>(defaultNotifications);
+
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Load settings from MongoDB
+  useEffect(() => {
+    fetchSettings();
+  }, []);
+
+  async function fetchSettings() {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await api.get("/settings");
+      const data = response.data?.data;
+
+      if (!data) {
+        throw new Error("Settings data not found.");
+      }
+
+      setSettings({
+        businessName: data.businessName ?? defaultSettings.businessName,
+        ownerName: data.ownerName ?? defaultSettings.ownerName,
+        email: data.email ?? defaultSettings.email,
+        phone: data.phone ?? "",
+        address: data.address ?? "",
+        city: data.city ?? defaultSettings.city,
+        state: data.state ?? defaultSettings.state,
+        pincode: data.pincode ?? "",
+        gstin: data.gstin ?? "",
+        currency: data.currency ?? "INR",
+        invoicePrefix: data.invoicePrefix ?? "INV-",
+        nextInvoiceNumber: String(
+          data.nextInvoiceNumber ?? "1025"
+        ),
+        taxRate: String(data.taxRate ?? 18),
+        paymentTerms: String(data.paymentTerms ?? 15),
+      });
+
+      setNotifications({
+        lowStock:
+          data.notifications?.lowStock ??
+          defaultNotifications.lowStock,
+        pendingPayments:
+          data.notifications?.pendingPayments ??
+          defaultNotifications.pendingPayments,
+        invoiceUpdates:
+          data.notifications?.invoiceUpdates ??
+          defaultNotifications.invoiceUpdates,
+        salesReports:
+          data.notifications?.salesReports ??
+          defaultNotifications.salesReports,
+      });
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Unable to load settings.";
+
+      const apiMessage = (
+        err as {
+          response?: { data?: { message?: string } };
+        }
+      )?.response?.data?.message;
+
+      setError(apiMessage || message);
+    } finally {
+      setLoading(false);
+    }
+  }
 
   function updateField(
     field: keyof BusinessSettings,
     value: string
   ) {
-    setSettings((current) => ({ ...current, [field]: value }));
+    setSettings((current) => ({
+      ...current,
+      [field]: value,
+    }));
+
     setSaved(false);
     setError("");
   }
 
-  function saveSettings(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function updateNotification(
+    field: keyof NotificationSettings,
+    checked: boolean
+  ) {
+    setNotifications((current) => ({
+      ...current,
+      [field]: checked,
+    }));
+
+    setSaved(false);
     setError("");
+  }
+
+  // Save settings to MongoDB
+  async function saveSettings(
+    event: React.FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    setError("");
+    setSaved(false);
 
     const tax = Number(settings.taxRate);
     const invoiceNumber = Number(settings.nextInvoiceNumber);
+    const paymentDays = Number(settings.paymentTerms);
     const validGstin = settings.gstin.trim();
 
     if (!Number.isFinite(tax) || tax < 0 || tax > 100) {
@@ -82,8 +188,21 @@ export default function SettingsPage() {
       return;
     }
 
-    if (!Number.isInteger(invoiceNumber) || invoiceNumber < 1) {
-      setError("Next invoice number ek positive whole number hona chahiye.");
+    if (
+      !Number.isInteger(invoiceNumber) ||
+      invoiceNumber < 1
+    ) {
+      setError(
+        "Next invoice number ek positive whole number hona chahiye."
+      );
+      return;
+    }
+
+    if (
+      !Number.isFinite(paymentDays) ||
+      paymentDays < 0
+    ) {
+      setError("Payment terms valid hone chahiye.");
       return;
     }
 
@@ -91,21 +210,53 @@ export default function SettingsPage() {
       validGstin &&
       !/^[0-9A-Z]{15}$/.test(validGstin.toUpperCase())
     ) {
-      setError("GSTIN enter kiya hai toh usmein 15 alphanumeric characters hone chahiye.");
+      setError(
+        "GSTIN enter kiya hai toh usmein 15 alphanumeric characters hone chahiye."
+      );
       return;
     }
 
-    setSaved(true);
+    try {
+      setSaving(true);
+
+      const payload = {
+        ...settings,
+        taxRate: tax,
+        nextInvoiceNumber: String(invoiceNumber),
+        paymentTerms: paymentDays,
+        gstin: validGstin.toUpperCase(),
+        notifications,
+      };
+
+      const response = await api.put("/settings", payload);
+
+      if (response.data?.success) {
+        setSaved(true);
+      } else {
+        throw new Error(
+          response.data?.message || "Settings save nahi hui."
+        );
+      }
+    } catch (err: unknown) {
+      const apiMessage = (
+        err as {
+          response?: { data?: { message?: string } };
+        }
+      )?.response?.data?.message;
+
+      const message =
+        err instanceof Error ? err.message : "Something went wrong.";
+
+      setError(apiMessage || message);
+    } finally {
+      setSaving(false);
+    }
   }
 
+  // Reset local form values to defaults
   function resetSettings() {
-    setSettings(defaultSettings);
-    setNotifications({
-      lowStock: true,
-      pendingPayments: true,
-      invoiceUpdates: true,
-      salesReports: false,
-    });
+    setSettings({ ...defaultSettings });
+    setNotifications({ ...defaultNotifications });
     setSaved(false);
     setError("");
   }
@@ -144,7 +295,8 @@ export default function SettingsPage() {
           <button
             type="button"
             onClick={resetSettings}
-            className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold hover:bg-slate-50"
+            disabled={loading || saving}
+            className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
           >
             <RotateCcw size={16} />
             <span className="hidden sm:inline">Reset</span>
@@ -153,15 +305,24 @@ export default function SettingsPage() {
       </header>
 
       <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+        {loading && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-700">
+            Loading settings from database...
+          </div>
+        )}
+
         {saved && (
           <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
             <CheckCircle2 size={19} />
-            Settings validated successfully. This demo does not persist changes after refresh.
+            Settings saved successfully in database.
           </div>
         )}
 
         {error && (
-          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+          >
             {error}
           </div>
         )}
@@ -205,7 +366,9 @@ export default function SettingsPage() {
                     <input
                       required
                       value={settings.businessName}
-                      onChange={(e) => updateField("businessName", e.target.value)}
+                      onChange={(e) =>
+                        updateField("businessName", e.target.value)
+                      }
                       className="field"
                       placeholder="Your business name"
                     />
@@ -215,7 +378,9 @@ export default function SettingsPage() {
                     <input
                       required
                       value={settings.ownerName}
-                      onChange={(e) => updateField("ownerName", e.target.value)}
+                      onChange={(e) =>
+                        updateField("ownerName", e.target.value)
+                      }
                       className="field"
                       placeholder="Owner name"
                     />
@@ -225,7 +390,9 @@ export default function SettingsPage() {
                     <input
                       type="email"
                       value={settings.email}
-                      onChange={(e) => updateField("email", e.target.value)}
+                      onChange={(e) =>
+                        updateField("email", e.target.value)
+                      }
                       className="field"
                       placeholder="business@example.com"
                     />
@@ -234,7 +401,9 @@ export default function SettingsPage() {
                   <Field label="Business Phone">
                     <input
                       value={settings.phone}
-                      onChange={(e) => updateField("phone", e.target.value)}
+                      onChange={(e) =>
+                        updateField("phone", e.target.value)
+                      }
                       className="field"
                       placeholder="Enter contact number"
                     />
@@ -245,7 +414,9 @@ export default function SettingsPage() {
                       <textarea
                         rows={3}
                         value={settings.address}
-                        onChange={(e) => updateField("address", e.target.value)}
+                        onChange={(e) =>
+                          updateField("address", e.target.value)
+                        }
                         className="field"
                         placeholder="Shop, office or warehouse address"
                       />
@@ -255,7 +426,9 @@ export default function SettingsPage() {
                   <Field label="City">
                     <input
                       value={settings.city}
-                      onChange={(e) => updateField("city", e.target.value)}
+                      onChange={(e) =>
+                        updateField("city", e.target.value)
+                      }
                       className="field"
                     />
                   </Field>
@@ -263,7 +436,9 @@ export default function SettingsPage() {
                   <Field label="State">
                     <input
                       value={settings.state}
-                      onChange={(e) => updateField("state", e.target.value)}
+                      onChange={(e) =>
+                        updateField("state", e.target.value)
+                      }
                       className="field"
                     />
                   </Field>
@@ -272,7 +447,9 @@ export default function SettingsPage() {
                     <input
                       inputMode="numeric"
                       value={settings.pincode}
-                      onChange={(e) => updateField("pincode", e.target.value)}
+                      onChange={(e) =>
+                        updateField("pincode", e.target.value)
+                      }
                       className="field"
                       placeholder="6-digit PIN code"
                     />
@@ -281,7 +458,12 @@ export default function SettingsPage() {
                   <Field label="GSTIN (optional)">
                     <input
                       value={settings.gstin}
-                      onChange={(e) => updateField("gstin", e.target.value.toUpperCase())}
+                      onChange={(e) =>
+                        updateField(
+                          "gstin",
+                          e.target.value.toUpperCase()
+                        )
+                      }
                       className="field"
                       placeholder="15-character GSTIN"
                       maxLength={15}
@@ -304,12 +486,20 @@ export default function SettingsPage() {
                     <Field label="Currency">
                       <select
                         value={settings.currency}
-                        onChange={(e) => updateField("currency", e.target.value)}
+                        onChange={(e) =>
+                          updateField("currency", e.target.value)
+                        }
                         className="field"
                       >
-                        <option value="INR">INR — Indian Rupee (₹)</option>
-                        <option value="USD">USD — US Dollar ($)</option>
-                        <option value="AED">AED — UAE Dirham</option>
+                        <option value="INR">
+                          INR — Indian Rupee (₹)
+                        </option>
+                        <option value="USD">
+                          USD — US Dollar ($)
+                        </option>
+                        <option value="AED">
+                          AED — UAE Dirham
+                        </option>
                       </select>
                     </Field>
 
@@ -317,7 +507,9 @@ export default function SettingsPage() {
                       <input
                         required
                         value={settings.invoicePrefix}
-                        onChange={(e) => updateField("invoicePrefix", e.target.value)}
+                        onChange={(e) =>
+                          updateField("invoicePrefix", e.target.value)
+                        }
                         className="field"
                         placeholder="INV-"
                       />
@@ -330,7 +522,12 @@ export default function SettingsPage() {
                         min="1"
                         step="1"
                         value={settings.nextInvoiceNumber}
-                        onChange={(e) => updateField("nextInvoiceNumber", e.target.value)}
+                        onChange={(e) =>
+                          updateField(
+                            "nextInvoiceNumber",
+                            e.target.value
+                          )
+                        }
                         className="field"
                       />
                     </Field>
@@ -343,7 +540,9 @@ export default function SettingsPage() {
                         max="100"
                         step="0.01"
                         value={settings.taxRate}
-                        onChange={(e) => updateField("taxRate", e.target.value)}
+                        onChange={(e) =>
+                          updateField("taxRate", e.target.value)
+                        }
                         className="field"
                       />
                     </Field>
@@ -351,7 +550,9 @@ export default function SettingsPage() {
                     <Field label="Payment Terms (days)">
                       <select
                         value={settings.paymentTerms}
-                        onChange={(e) => updateField("paymentTerms", e.target.value)}
+                        onChange={(e) =>
+                          updateField("paymentTerms", e.target.value)
+                        }
                         className="field"
                       >
                         <option value="0">Due immediately</option>
@@ -364,9 +565,10 @@ export default function SettingsPage() {
                   </div>
 
                   <div className="rounded-lg bg-amber-50 p-4 text-sm leading-6 text-amber-800">
-                    Tax rate is a default preference for this demo, not tax advice.
-                    Actual GST treatment depends on the goods, transaction and applicable rules.
-                    Confirm tax calculations before issuing real invoices.
+                    Tax rate is a default preference, not tax advice.
+                    Actual GST treatment depends on the goods,
+                    transaction and applicable rules. Confirm tax
+                    calculations before issuing real invoices.
                   </div>
                 </div>
               </section>
@@ -386,47 +588,42 @@ export default function SettingsPage() {
                     description="Alert when a product falls below its stock threshold."
                     checked={notifications.lowStock}
                     onChange={(checked) =>
-                      setNotifications((current) => ({ ...current, lowStock: checked }))
+                      updateNotification("lowStock", checked)
                     }
                   />
+
                   <ToggleRow
                     title="Pending Payment Alerts"
                     description="Show reminders for outstanding customer payments."
                     checked={notifications.pendingPayments}
                     onChange={(checked) =>
-                      setNotifications((current) => ({
-                        ...current,
-                        pendingPayments: checked,
-                      }))
+                      updateNotification("pendingPayments", checked)
                     }
                   />
+
                   <ToggleRow
                     title="Invoice Updates"
                     description="Receive notifications about invoice status changes."
                     checked={notifications.invoiceUpdates}
                     onChange={(checked) =>
-                      setNotifications((current) => ({
-                        ...current,
-                        invoiceUpdates: checked,
-                      }))
+                      updateNotification("invoiceUpdates", checked)
                     }
                   />
+
                   <ToggleRow
                     title="Sales Reports"
                     description="Enable the preference for periodic sales summaries."
                     checked={notifications.salesReports}
                     onChange={(checked) =>
-                      setNotifications((current) => ({
-                        ...current,
-                        salesReports: checked,
-                      }))
+                      updateNotification("salesReports", checked)
                     }
                   />
                 </div>
 
                 <p className="border-t border-slate-100 p-5 text-xs text-slate-500">
-                  These switches only store state while this page is open. Actual email,
-                  SMS and push notifications require backend integration.
+                  Notification preferences are saved in the database.
+                  Actual email, SMS and push notifications require
+                  separate backend integrations.
                 </p>
               </section>
             )}
@@ -444,9 +641,14 @@ export default function SettingsPage() {
                     <div className="flex h-14 w-14 items-center justify-center rounded-full bg-blue-100 text-xl font-bold text-blue-700">
                       {(settings.ownerName.trim()[0] || "U").toUpperCase()}
                     </div>
+
                     <div>
-                      <p className="font-bold">{settings.ownerName || "Business Owner"}</p>
-                      <p className="mt-1 text-sm text-slate-500">Business Administrator</p>
+                      <p className="font-bold">
+                        {settings.ownerName || "Business Owner"}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-500">
+                        Business Administrator
+                      </p>
                     </div>
                   </div>
 
@@ -454,7 +656,9 @@ export default function SettingsPage() {
                     <input
                       required
                       value={settings.ownerName}
-                      onChange={(e) => updateField("ownerName", e.target.value)}
+                      onChange={(e) =>
+                        updateField("ownerName", e.target.value)
+                      }
                       className="field"
                     />
                   </Field>
@@ -463,7 +667,9 @@ export default function SettingsPage() {
                     <input
                       type="email"
                       value={settings.email}
-                      onChange={(e) => updateField("email", e.target.value)}
+                      onChange={(e) =>
+                        updateField("email", e.target.value)
+                      }
                       className="field"
                     />
                   </Field>
@@ -471,14 +677,16 @@ export default function SettingsPage() {
                   <Field label="Contact Number">
                     <input
                       value={settings.phone}
-                      onChange={(e) => updateField("phone", e.target.value)}
+                      onChange={(e) =>
+                        updateField("phone", e.target.value)
+                      }
                       className="field"
                     />
                   </Field>
 
                   <p className="text-xs text-slate-500">
-                    Login credentials, password changes and access control will be
-                    implemented with authentication in the backend phase.
+                    Login credentials and password changes are
+                    managed separately through authentication.
                   </p>
                 </div>
               </section>
@@ -487,10 +695,11 @@ export default function SettingsPage() {
             <div className="flex justify-end">
               <button
                 type="submit"
-                className="flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700"
+                disabled={loading || saving}
+                className="flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Save size={17} />
-                Save Preferences
+                {saving ? "Saving..." : "Save Preferences"}
               </button>
             </div>
           </form>
@@ -511,7 +720,9 @@ function SectionHeader({
 }) {
   return (
     <div className="flex items-start gap-3 border-b border-slate-100 p-5">
-      <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">{icon}</div>
+      <div className="rounded-lg bg-blue-50 p-2.5 text-blue-600">
+        {icon}
+      </div>
       <div>
         <h2 className="font-bold">{title}</h2>
         <p className="mt-1 text-sm text-slate-500">{description}</p>
@@ -550,7 +761,9 @@ function ToggleRow({
     <div className="flex items-center justify-between gap-4 py-5">
       <div>
         <p className="text-sm font-semibold">{title}</p>
-        <p className="mt-1 text-sm leading-5 text-slate-500">{description}</p>
+        <p className="mt-1 text-sm leading-5 text-slate-500">
+          {description}
+        </p>
       </div>
 
       <button

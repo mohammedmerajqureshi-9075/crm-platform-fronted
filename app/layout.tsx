@@ -1,7 +1,8 @@
 
 import type { Metadata } from "next";
 import "./globals.css";
-import Sidebar from "./components/Sidebar";
+import Providers from "./components/Providers";
+import AppShell from "./components/AppShell";
 
 export const metadata: Metadata = {
   title: "DistribuFlow | Distribution CRM",
@@ -16,11 +17,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className="min-h-screen bg-slate-50 text-slate-800">
-        <Sidebar />
-
-        <div className="min-h-screen lg:pl-64">
-          {children}
-        </div>
+        <Providers>
+          <AppShell>{children}</AppShell>
+        </Providers>
       </body>
     </html>
   );

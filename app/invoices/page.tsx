@@ -1,7 +1,13 @@
-
 "use client";
 
-import { useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -13,394 +19,487 @@ import {
   CheckCircle2,
   X,
   Printer,
-  Trash2,
   Eye,
+  RefreshCw,
+  AlertCircle,
+  Send,
 } from "lucide-react";
+import api from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+
+type Customer = {
+  _id: string;
+  name: string;
+  company?: string;
+  email?: string;
+  address?: string;
+  phone?: string;
+  status?: "Active" | "Inactive";
+};
+
+type Product = {
+  _id: string;
+  name: string;
+  sku: string;
+  price: number;
+  stockQuantity: number;
+  unit?: string;
+  status: "Active" | "Inactive";
+};
 
 type InvoiceItem = {
-  id: number;
-  product: string;
-  qty: number;
-  price: number;
+  product: string | { _id: string; name?: string; sku?: string };
+  productName: string;
+  sku?: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
 };
+
+type InvoiceStatus = "Draft" | "Sent" | "Paid" | "Overdue" | "Cancelled";
+type PaymentStatus = "Unpaid" | "Partially Paid" | "Paid";
 
 type Invoice = {
-  id: number;
-  number: string;
-  customer: string;
-  date: string;
-  dueDate: string;
+  _id: string;
+  invoiceNumber: string;
+  customer: string | Customer;
+  customerName: string;
+  customerEmail?: string;
+  customerAddress?: string;
   items: InvoiceItem[];
-  status: "Paid" | "Pending" | "Overdue";
+  subtotal: number;
+  discountAmount: number;
+  taxPercent: number;
+  taxAmount: number;
+  totalAmount: number;
+  amountPaid: number;
+  paymentStatus: PaymentStatus;
+  status: InvoiceStatus;
+  issueDate: string;
+  dueDate: string;
+  notes?: string;
+  createdAt?: string;
 };
 
-const initialInvoices: Invoice[] = [
-  {
-    id: 1,
-    number: "INV-1024",
-    customer: "Shree General Stores",
-    date: "2026-10-19",
-    dueDate: "2026-10-26",
-    items: [{ id: 1, product: "Cola 750ml", qty: 25, price: 40 }],
-    status: "Paid",
-  },
-  {
-    id: 2,
-    number: "INV-1023",
-    customer: "City Cold Drinks",
-    date: "2026-10-19",
-    dueDate: "2026-10-24",
-    items: [{ id: 2, product: "Orange Drink 250ml", qty: 40, price: 20 }],
-    status: "Pending",
-  },
-  {
-    id: 3,
-    number: "INV-1022",
-    customer: "New Maharashtra Mart",
-    date: "2026-10-18",
-    dueDate: "2026-10-25",
-    items: [{ id: 3, product: "Cola Family Pack 2L", qty: 20, price: 90 }],
-    status: "Paid",
-  },
-  {
-    id: 4,
-    number: "INV-1021",
-    customer: "Royal Super Market",
-    date: "2026-10-12",
-    dueDate: "2026-10-17",
-    items: [{ id: 4, product: "Lemon Soda 500ml", qty: 100, price: 30 }],
-    status: "Overdue",
-  },
-];
-
-const customerOptions = [
-  "Shree General Stores",
-  "City Cold Drinks",
-  "New Maharashtra Mart",
-  "Royal Super Market",
-  "Fresh Beverages",
-  "New India Mart",
-];
-
-const productOptions = [
-  { name: "Cola 750ml", price: 40 },
-  { name: "Orange Drink 250ml", price: 20 },
-  { name: "Cola Family Pack 2L", price: 90 },
-  { name: "Lemon Soda 500ml", price: 30 },
-  { name: "Mineral Water 1L", price: 20 },
-];
+type ApiResult<T> = {
+  success: boolean;
+  data: T;
+  message?: string;
+  count?: number;
+};
 
 const money = (amount: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
     maximumFractionDigits: 2,
-  }).format(amount);
+  }).format(Number.isFinite(Number(amount)) ? Number(amount) : 0);
 
-const dateLabel = (value: string) =>
-  new Date(`${value}T12:00:00`).toLocaleDateString("en-IN", {
+function dateLabel(value?: string) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-IN", {
     day: "2-digit",
     month: "short",
     year: "numeric",
   });
+}
+
+function getErrorMessage(error: unknown, fallback: string) {
+  const e = error as {
+    response?: { data?: { message?: string }; status?: number };
+    message?: string;
+  };
+  return e?.response?.data?.message || e?.message || fallback;
+}
+
+function customerLabel(customer: string | Customer | undefined, fallback?: string) {
+  if (customer && typeof customer === "object") {
+    return customer.company || customer.name || fallback || "Customer";
+  }
+  return fallback || "Customer";
+}
+
+function productLabel(item: InvoiceItem) {
+  return item.productName || (typeof item.product === "object" ? item.product.name : "") || "Product";
+}
 
 function invoiceTotal(invoice: Invoice) {
-  return invoice.items.reduce(
-    (sum, item) => sum + item.qty * item.price,
-    0
-  );
+  return Number(invoice.totalAmount || 0);
+}
+
+function getDisplayStatus(invoice: Invoice): InvoiceStatus {
+  if (
+    invoice.status === "Sent" &&
+    invoice.paymentStatus !== "Paid" &&
+    invoice.dueDate &&
+    new Date(invoice.dueDate).getTime() < new Date().setHours(0, 0, 0, 0)
+  ) {
+    return "Overdue";
+  }
+  return invoice.status;
 }
 
 export default function InvoicesPage() {
-  const [invoices, setInvoices] = useState(initialInvoices);
+  const { user, loading: authLoading, logout } = useAuth();
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [modalOpen, setModalOpen] = useState(false);
   const [viewInvoice, setViewInvoice] = useState<Invoice | null>(null);
-  const [customer, setCustomer] = useState(customerOptions[0]);
-  const [dueDate, setDueDate] = useState("2026-10-26");
-  const [selectedProduct, setSelectedProduct] = useState(productOptions[0].name);
+  const [customerId, setCustomerId] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [selectedProductId, setSelectedProductId] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [discount, setDiscount] = useState("0");
+  const [taxPercent, setTaxPercent] = useState("0");
+  const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
+  const [pageError, setPageError] = useState("");
+  const [loadingData, setLoadingData] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [issuingId, setIssuingId] = useState<string | null>(null);
+
+  const isAdmin = user?.role === "Admin";
+
+  const loadData = useCallback(async () => {
+    setPageError("");
+    setLoadingData(true);
+    try {
+      const [invoiceResponse, customerResponse, productResponse] = await Promise.all([
+        api.get<ApiResult<Invoice[]>>("/invoices"),
+        api.get<ApiResult<Customer[]>>("/customers"),
+        api.get<ApiResult<Product[]>>("/products"),
+      ]);
+
+      if (
+        !invoiceResponse.data?.success ||
+        !Array.isArray(invoiceResponse.data.data)
+      ) {
+        throw new Error(invoiceResponse.data?.message || "Unexpected invoices API response.");
+      }
+      if (!customerResponse.data?.success || !Array.isArray(customerResponse.data.data)) {
+        throw new Error(customerResponse.data?.message || "Unexpected customers API response.");
+      }
+      if (!productResponse.data?.success || !Array.isArray(productResponse.data.data)) {
+        throw new Error(productResponse.data?.message || "Unexpected products API response.");
+      }
+
+      setInvoices(invoiceResponse.data.data);
+      setCustomers(customerResponse.data.data);
+      setProducts(productResponse.data.data);
+
+      setCustomerId((current) =>
+        customerResponse.data.data.some((item) => item._id === current)
+          ? current
+          : customerResponse.data.data.find((item) => item.status !== "Inactive")?._id || ""
+      );
+      setSelectedProductId((current) =>
+        productResponse.data.data.some((item) => item._id === current && item.status === "Active")
+          ? current
+          : productResponse.data.data.find((item) => item.status === "Active")?._id || ""
+      );
+    } catch (e) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      if (status === 401) {
+        logout();
+        return;
+      }
+      setPageError(getErrorMessage(e, "Could not load invoices and required customer/product data."));
+    } finally {
+      setLoadingData(false);
+    }
+  }, [logout]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      setLoadingData(false);
+      return;
+    }
+    void loadData();
+  }, [authLoading, user, loadData]);
 
   const filteredInvoices = useMemo(() => {
     const query = search.trim().toLowerCase();
-
     return invoices.filter((invoice) => {
       const matchesSearch =
-        invoice.number.toLowerCase().includes(query) ||
-        invoice.customer.toLowerCase().includes(query);
-
-      const matchesStatus =
-        statusFilter === "All" || invoice.status === statusFilter;
-
-      return matchesSearch && matchesStatus;
+        (invoice.invoiceNumber || "").toLowerCase().includes(query) ||
+        customerLabel(invoice.customer, invoice.customerName).toLowerCase().includes(query);
+      const status = getDisplayStatus(invoice);
+      return matchesSearch && (statusFilter === "All" || status === statusFilter);
     });
   }, [invoices, search, statusFilter]);
 
-  const totalBilled = invoices.reduce(
-    (sum, invoice) => sum + invoiceTotal(invoice),
-    0
-  );
-
+  const totalBilled = invoices
+    .filter((invoice) => invoice.status !== "Cancelled")
+    .reduce((sum, invoice) => sum + invoiceTotal(invoice), 0);
   const collected = invoices
-    .filter((invoice) => invoice.status === "Paid")
-    .reduce((sum, invoice) => sum + invoiceTotal(invoice), 0);
+    .filter((invoice) => invoice.status !== "Cancelled")
+    .reduce((sum, invoice) => sum + Number(invoice.amountPaid || 0), 0);
+  const outstanding = Math.max(0, totalBilled - collected);
 
-  const outstanding = invoices
-    .filter((invoice) => invoice.status !== "Paid")
-    .reduce((sum, invoice) => sum + invoiceTotal(invoice), 0);
-
-  const selectedProductInfo = productOptions.find(
-    (product) => product.name === selectedProduct
-  ) ?? productOptions[0];
-
+  const activeCustomers = customers.filter((customer) => customer.status !== "Inactive");
+  const activeProducts = products.filter((product) => product.status === "Active");
+  const selectedProduct = activeProducts.find((product) => product._id === selectedProductId);
   const qty = Number(quantity) || 0;
-  const subtotal = qty * selectedProductInfo.price;
+  const subtotal = (selectedProduct ? Number(selectedProduct.price) : 0) * qty;
   const discountValue = Number(discount) || 0;
-  const total = Math.max(0, subtotal - discountValue);
+  const taxValue = Number(taxPercent) || 0;
+  const taxableAmount = Math.max(0, subtotal - discountValue);
+  const estimatedTax = taxableAmount * (taxValue / 100);
+  const estimatedTotal = taxableAmount + estimatedTax;
 
   function resetForm() {
-    setCustomer(customerOptions[0]);
-    setDueDate("2026-10-26");
-    setSelectedProduct(productOptions[0].name);
+    setCustomerId(activeCustomers[0]?._id || "");
+    setDueDate("");
+    setSelectedProductId(activeProducts[0]?._id || "");
     setQuantity("1");
     setDiscount("0");
+    setTaxPercent("0");
+    setNotes("");
     setError("");
   }
 
-  function createInvoice(event: React.FormEvent<HTMLFormElement>) {
+  function openCreateModal() {
+    resetForm();
+    setModalOpen(true);
+  }
+
+  async function createInvoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
 
-    if (!customer || !dueDate || qty <= 0 || !Number.isInteger(qty)) {
-      setError("Choose a customer, due date and a whole-number quantity greater than zero.");
+    if (!customerId || !selectedProductId || !dueDate) {
+      setError("Select an active customer, an active product and a due date.");
       return;
     }
-
-    if (
-      !Number.isFinite(discountValue) ||
-      discountValue < 0 ||
-      discountValue > subtotal
-    ) {
+    if (!Number.isInteger(qty) || qty < 1) {
+      setError("Quantity must be a positive whole number.");
+      return;
+    }
+    if (!Number.isFinite(discountValue) || discountValue < 0 || discountValue > subtotal) {
       setError("Discount must be between zero and the subtotal.");
       return;
     }
+    if (!Number.isFinite(taxValue) || taxValue < 0 || taxValue > 100) {
+      setError("Tax percentage must be between 0 and 100.");
+      return;
+    }
 
-    const nextNumber =
-      1025 +
-      invoices.filter((invoice) => Number(invoice.number.slice(4)) >= 1025).length;
-
-    const newInvoice: Invoice = {
-      id: Date.now(),
-      number: `INV-${nextNumber}`,
-      customer,
-      date: new Date().toISOString().slice(0, 10),
+    const payload = {
+      customer: customerId,
+      items: [{ product: selectedProductId, quantity: qty }],
+      discountAmount: discountValue,
+      taxPercent: taxValue,
       dueDate,
-      items: [
-        {
-          id: Date.now(),
-          product: selectedProduct,
-          qty,
-          price: selectedProductInfo.price,
-        },
-      ],
-      status: "Pending",
+      notes: notes.trim(),
     };
 
-    setInvoices((current) => [newInvoice, ...current]);
-    setModalOpen(false);
-    resetForm();
+    setSaving(true);
+    try {
+      const response = await api.post<ApiResult<Invoice>>("/invoices", payload);
+      if (!response.data?.success || !response.data.data) {
+        throw new Error(response.data?.message || "Invoice could not be created.");
+      }
+      setInvoices((current) => [response.data.data, ...current.filter((item) => item._id !== response.data.data._id)]);
+      setModalOpen(false);
+      resetForm();
+    } catch (e) {
+      setError(getErrorMessage(e, "Unable to create invoice."));
+    } finally {
+      setSaving(false);
+    }
   }
 
-  function updateStatus(invoiceId: number, status: Invoice["status"]) {
-    setInvoices((current) =>
-      current.map((invoice) =>
-        invoice.id === invoiceId ? { ...invoice, status } : invoice
-      )
-    );
-
-    setViewInvoice((current) =>
-      current?.id === invoiceId ? { ...current, status } : current
-    );
+  async function issueInvoice(invoice: Invoice) {
+    if (!isAdmin || invoice.status !== "Draft") return;
+    if (!window.confirm(`Issue invoice ${invoice.invoiceNumber}? A draft invoice will become issued.`)) return;
+    setIssuingId(invoice._id);
+    setPageError("");
+    try {
+      const response = await api.patch<ApiResult<Invoice>>(`/invoices/${invoice._id}/issue`);
+      if (!response.data?.success || !response.data.data) {
+        throw new Error(response.data?.message || "Invoice could not be issued.");
+      }
+      setInvoices((current) => current.map((item) => item._id === invoice._id ? response.data.data : item));
+      setViewInvoice((current) => current?._id === invoice._id ? response.data.data : current);
+    } catch (e) {
+      setPageError(getErrorMessage(e, "Unable to issue invoice."));
+    } finally {
+      setIssuingId(null);
+    }
   }
 
   function exportCSV() {
-    const headers = ["Invoice", "Customer", "Date", "Due Date", "Total", "Status"];
+    const headers = ["Invoice", "Customer", "Invoice Date", "Due Date", "Subtotal", "Discount", "Tax", "Total", "Amount Paid", "Outstanding", "Payment Status", "Status"];
     const rows = filteredInvoices.map((invoice) => [
-      invoice.number,
-      invoice.customer,
-      invoice.date,
+      invoice.invoiceNumber,
+      customerLabel(invoice.customer, invoice.customerName),
+      invoice.issueDate,
       invoice.dueDate,
-      invoiceTotal(invoice),
-      invoice.status,
+      invoice.subtotal,
+      invoice.discountAmount,
+      invoice.taxAmount,
+      invoice.totalAmount,
+      invoice.amountPaid,
+      Math.max(0, invoice.totalAmount - invoice.amountPaid),
+      invoice.paymentStatus,
+      getDisplayStatus(invoice),
     ]);
-
     const csv = [headers, ...rows]
-      .map((row) =>
-        row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(",")
-      )
+      .map((row) => row.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(","))
       .join("\r\n");
-
-    const url = URL.createObjectURL(
-      new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" })
-    );
-
+    const url = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "distribution-invoices.csv";
+    anchor.download = "distribuflow-invoices.csv";
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
   function printInvoice(invoice: Invoice) {
     const printWindow = window.open("", "_blank", "width=800,height=700");
-
     if (!printWindow) {
       window.alert("Please allow pop-ups to print the invoice.");
       return;
     }
+    const escapeHtml = (value: unknown) =>
+      String(value ?? "").replace(/[&<>"']/g, (character) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      })[character] || character);
+    const rows = (invoice.items || []).map((item) => `
+      <tr>
+        <td>${escapeHtml(productLabel(item))}</td>
+        <td>${escapeHtml(item.sku || "")}</td>
+        <td>${item.quantity}</td>
+        <td>${money(item.unitPrice)}</td>
+        <td>${money(item.lineTotal)}</td>
+      </tr>`).join("");
 
-    const rows = invoice.items
-      .map(
-        (item) => `
-          <tr>
-            <td>${item.product}</td>
-            <td>${item.qty}</td>
-            <td>${money(item.price)}</td>
-            <td>${money(item.qty * item.price)}</td>
-          </tr>`
-      )
-      .join("");
-
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>${invoice.number}</title>
-        <style>
-          body { font-family: Arial, sans-serif; padding: 36px; color: #1e293b; }
-          h1 { color: #2563eb; }
-          .meta { line-height: 1.8; margin-bottom: 28px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-          th, td { padding: 12px; border-bottom: 1px solid #e2e8f0; text-align: left; }
-          .total { margin-top: 24px; text-align: right; font-size: 22px; font-weight: bold; }
-        </style>
-      </head>
-      <body>
-        <h1>DistribuFlow</h1>
-        <h2>Tax Invoice / Sales Invoice</h2>
-        <div class="meta">
-          <strong>Invoice:</strong> ${invoice.number}<br />
-          <strong>Customer:</strong> ${invoice.customer}<br />
-          <strong>Invoice date:</strong> ${dateLabel(invoice.date)}<br />
-          <strong>Due date:</strong> ${dateLabel(invoice.dueDate)}<br />
-          <strong>Status:</strong> ${invoice.status}
-        </div>
-        <table>
-          <thead>
-            <tr><th>Product</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-        <div class="total">Total: ${money(invoiceTotal(invoice))}</div>
-        <p>Generated from the DistribuFlow CRM frontend demo.</p>
-        <script>window.onload = () => window.print();</script>
-      </body>
-      </html>
-    `);
+    printWindow.document.write(`<!DOCTYPE html>
+      <html><head><title>${escapeHtml(invoice.invoiceNumber)}</title>
+      <style>
+        body{font-family:Arial,sans-serif;padding:36px;color:#1e293b}
+        h1{color:#2563eb} .meta{line-height:1.8;margin-bottom:28px}
+        table{width:100%;border-collapse:collapse;margin-top:20px}
+        th,td{padding:12px;border-bottom:1px solid #e2e8f0;text-align:left}
+        .total{margin-top:24px;text-align:right;font-size:20px;font-weight:bold}
+        .muted{color:#64748b;font-size:12px}
+      </style></head><body>
+      <h1>DistribuFlow</h1><h2>Sales Invoice</h2>
+      <div class="meta">
+        <strong>Invoice:</strong> ${escapeHtml(invoice.invoiceNumber)}<br/>
+        <strong>Customer:</strong> ${escapeHtml(customerLabel(invoice.customer, invoice.customerName))}<br/>
+        <strong>Invoice date:</strong> ${escapeHtml(dateLabel(invoice.issueDate))}<br/>
+        <strong>Due date:</strong> ${escapeHtml(dateLabel(invoice.dueDate))}<br/>
+        <strong>Status:</strong> ${escapeHtml(getDisplayStatus(invoice))}<br/>
+        <strong>Payment status:</strong> ${escapeHtml(invoice.paymentStatus)}
+      </div>
+      <table><thead><tr><th>Product</th><th>SKU</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <p style="text-align:right">Subtotal: ${money(invoice.subtotal)}</p>
+      <p style="text-align:right">Discount: -${money(invoice.discountAmount)}</p>
+      <p style="text-align:right">Tax (${Number(invoice.taxPercent || 0)}%): ${money(invoice.taxAmount)}</p>
+      <div class="total">Total: ${money(invoice.totalAmount)}</div>
+      <p style="text-align:right">Paid: ${money(invoice.amountPaid)}</p>
+      <p style="text-align:right">Outstanding: ${money(Math.max(0, invoice.totalAmount - invoice.amountPaid))}</p>
+      ${invoice.notes ? `<p><strong>Notes:</strong> ${escapeHtml(invoice.notes)}</p>` : ""}
+      <p class="muted">Generated from DistribuFlow CRM.</p>
+      <script>window.onload = () => window.print();</script>
+      </body></html>`);
     printWindow.document.close();
+  }
+
+  if (authLoading || (user && loadingData)) {
+    return (
+      <main className="flex min-h-[60vh] items-center justify-center bg-slate-50 text-sm text-slate-500">
+        <span className="mr-3 h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+        Loading invoices...
+      </main>
+    );
+  }
+
+  if (!user) {
+    return (
+      <main className="flex min-h-[60vh] items-center justify-center bg-slate-50 p-6 text-center">
+        <div>
+          <p className="font-semibold text-slate-800">Please log in to view invoices.</p>
+          <Link href="/login" className="mt-3 inline-block text-sm font-semibold text-blue-600">Go to login</Link>
+        </div>
+      </main>
+    );
   }
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-800">
       <header className="border-b border-slate-200 bg-white px-4 py-5 sm:px-8">
         <div className="mx-auto flex max-w-7xl items-center gap-3">
-          <Link
-            href="/"
-            aria-label="Back to dashboard"
-            className="rounded-lg border border-slate-200 p-2 hover:bg-slate-50"
-          >
+          <Link href="/dashboard" aria-label="Back to dashboard" className="rounded-lg border border-slate-200 p-2 hover:bg-slate-50">
             <ArrowLeft size={19} />
           </Link>
-
           <div className="flex-1">
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">
-              DistribuFlow CRM
-            </p>
-            <h1 className="mt-1 text-xl font-bold sm:text-2xl">
-              Billing & Invoices
-            </h1>
-            <p className="mt-1 text-sm text-slate-500">
-              Create invoices and track customer payments.
-            </p>
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-600">DistribuFlow CRM</p>
+            <h1 className="mt-1 text-xl font-bold sm:text-2xl">Billing &amp; Invoices</h1>
+            <p className="mt-1 text-sm text-slate-500">Create invoices and track customer payments.</p>
           </div>
-
-          <button
-            onClick={() => {
-              resetForm();
-              setModalOpen(true);
-            }}
-            className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 sm:px-4"
-          >
-            <Plus size={18} />
-            <span className="hidden sm:inline">Create Invoice</span>
-            <span className="sm:hidden">Create</span>
+          <button onClick={openCreateModal} className="flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 sm:px-4">
+            <Plus size={18} /><span className="hidden sm:inline">Create Invoice</span><span className="sm:hidden">Create</span>
           </button>
         </div>
       </header>
 
       <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-8">
+        {pageError && (
+          <div role="alert" className="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 sm:flex-row sm:items-center sm:justify-between">
+            <span className="flex items-center gap-2"><AlertCircle size={18} />{pageError}</span>
+            <button onClick={() => void loadData()} className="font-semibold underline">Try again</button>
+          </div>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <SummaryCard title="Total Invoices" value={String(invoices.length)} detail="All demo invoices" icon={<FileText size={21} />} />
-          <SummaryCard title="Total Billed" value={money(totalBilled)} detail="Invoice face value" icon={<IndianRupee size={21} />} />
-          <SummaryCard title="Collected" value={money(collected)} detail="Marked as paid" icon={<CheckCircle2 size={21} />} />
-          <SummaryCard title="Outstanding" value={money(outstanding)} detail="Pending and overdue invoices" icon={<Clock3 size={21} />} />
+          <SummaryCard title="Total Invoices" value={String(invoices.length)} detail="Live invoice records" icon={<FileText size={21} />} />
+          <SummaryCard title="Total Billed" value={money(totalBilled)} detail="Excludes cancelled invoices" icon={<IndianRupee size={21} />} />
+          <SummaryCard title="Collected" value={money(collected)} detail="Recorded completed payments" icon={<CheckCircle2 size={21} />} />
+          <SummaryCard title="Outstanding" value={money(outstanding)} detail="Billed less recorded payments" icon={<Clock3 size={21} />} />
         </div>
 
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-col gap-4 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
               <h2 className="font-bold">Invoice Register</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                {filteredInvoices.length} invoice(s) found
-              </p>
+              <p className="mt-1 text-sm text-slate-500">{filteredInvoices.length} invoice(s) found</p>
             </div>
-
-            <button
-              onClick={exportCSV}
-              className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50"
-            >
-              <FileText size={17} /> Export CSV
-            </button>
+            <div className="flex gap-2">
+              <button onClick={() => void loadData()} className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50">
+                <RefreshCw size={16} /> Refresh
+              </button>
+              <button onClick={exportCSV} className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50">
+                <FileText size={17} /> Export CSV
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-3 p-4 sm:flex-row">
             <div className="flex flex-1 items-center gap-2 rounded-lg border border-slate-200 px-3">
-              <Search size={18} className="text-slate-400" />
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search invoice number or customer..."
-                className="min-w-0 flex-1 py-3 text-sm outline-none"
-              />
+              <Search size={18} className="shrink-0 text-slate-400" />
+              <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search invoice number or customer..." className="min-w-0 flex-1 py-3 text-sm outline-none" />
             </div>
-
-            <select
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-3 text-sm"
-            >
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-3 text-sm">
               <option value="All">All statuses</option>
+              <option value="Draft">Draft</option>
+              <option value="Sent">Sent</option>
               <option value="Paid">Paid</option>
-              <option value="Pending">Pending</option>
               <option value="Overdue">Overdue</option>
+              <option value="Cancelled">Cancelled</option>
             </select>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[850px] text-left text-sm">
+            <table className="w-full min-w-[950px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-5 py-4 font-semibold">Invoice</th>
@@ -408,143 +507,105 @@ export default function InvoicesPage() {
                   <th className="px-5 py-4 font-semibold">Invoice Date</th>
                   <th className="px-5 py-4 font-semibold">Due Date</th>
                   <th className="px-5 py-4 font-semibold">Amount</th>
+                  <th className="px-5 py-4 font-semibold">Payment</th>
                   <th className="px-5 py-4 font-semibold">Status</th>
                   <th className="px-5 py-4 text-right font-semibold">Actions</th>
                 </tr>
               </thead>
-
               <tbody className="divide-y divide-slate-100">
-                {filteredInvoices.map((invoice) => (
-                  <tr key={invoice.id} className="hover:bg-slate-50/70">
-                    <td className="whitespace-nowrap px-5 py-4 font-semibold text-blue-700">
-                      {invoice.number}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-4 font-medium">
-                      {invoice.customer}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-4">{dateLabel(invoice.date)}</td>
-                    <td className="whitespace-nowrap px-5 py-4">{dateLabel(invoice.dueDate)}</td>
-                    <td className="whitespace-nowrap px-5 py-4 font-semibold">
-                      {money(invoiceTotal(invoice))}
-                    </td>
-                    <td className="px-5 py-4">
-                      <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                        invoice.status === "Paid"
-                          ? "bg-emerald-50 text-emerald-700"
-                          : invoice.status === "Pending"
-                            ? "bg-amber-50 text-amber-700"
-                            : "bg-red-50 text-red-700"
-                      }`}>
-                        {invoice.status}
-                      </span>
-                    </td>
-                    <td className="px-5 py-4">
-                      <div className="flex justify-end gap-1">
-                        <button
-                          title="View invoice"
-                          onClick={() => setViewInvoice(invoice)}
-                          className="rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
-                        >
-                          <Eye size={17} />
-                        </button>
-                        <button
-                          title="Print invoice"
-                          onClick={() => printInvoice(invoice)}
-                          className="rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
-                        >
-                          <Printer size={17} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-
-                {filteredInvoices.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="px-5 py-12 text-center text-slate-500">
-                      No invoices found.
-                    </td>
-                  </tr>
+                {filteredInvoices.map((invoice) => {
+                  const status = getDisplayStatus(invoice);
+                  return (
+                    <tr key={invoice._id} className="hover:bg-slate-50/70">
+                      <td className="whitespace-nowrap px-5 py-4 font-semibold text-blue-700">{invoice.invoiceNumber}</td>
+                      <td className="whitespace-nowrap px-5 py-4 font-medium">{customerLabel(invoice.customer, invoice.customerName)}</td>
+                      <td className="whitespace-nowrap px-5 py-4">{dateLabel(invoice.issueDate)}</td>
+                      <td className="whitespace-nowrap px-5 py-4">{dateLabel(invoice.dueDate)}</td>
+                      <td className="whitespace-nowrap px-5 py-4 font-semibold">{money(invoice.totalAmount)}</td>
+                      <td className="px-5 py-4">
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${invoice.paymentStatus === "Paid" ? "bg-emerald-50 text-emerald-700" : invoice.paymentStatus === "Partially Paid" ? "bg-blue-50 text-blue-700" : "bg-slate-100 text-slate-600"}`}>
+                          {invoice.paymentStatus || "Unpaid"}
+                        </span>
+                      </td>
+                      <td className="px-5 py-4">
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${status === "Paid" ? "bg-emerald-50 text-emerald-700" : status === "Overdue" || status === "Cancelled" ? "bg-red-50 text-red-700" : status === "Draft" ? "bg-slate-100 text-slate-600" : "bg-amber-50 text-amber-700"}`}>
+                          {status}
+                        </span>
+                      </td>
+                      <td className="px-5 py-4">
+                        <div className="flex justify-end gap-1">
+                          <button title="View invoice" onClick={() => setViewInvoice(invoice)} className="rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"><Eye size={17} /></button>
+                          <button title="Print invoice" onClick={() => printInvoice(invoice)} className="rounded-md p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-700"><Printer size={17} /></button>
+                          {isAdmin && invoice.status === "Draft" && (
+                            <button disabled={issuingId === invoice._id} title="Issue invoice" onClick={() => void issueInvoice(invoice)} className="rounded-md p-2 text-slate-500 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50"><Send size={17} /></button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!loadingData && filteredInvoices.length === 0 && (
+                  <tr><td colSpan={8} className="px-5 py-12 text-center text-slate-500">{pageError ? "Invoice list could not be loaded." : "No invoices found."}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
-
-          <div className="border-t border-slate-100 px-5 py-4 text-xs text-slate-500">
-            Demo invoices only · Amounts are illustrative and exclude tax calculations.
-          </div>
+          <div className="border-t border-slate-100 px-5 py-4 text-xs text-slate-500">Invoice records are loaded from your DistribuFlow backend. Payment status comes from recorded payments.</div>
         </section>
       </div>
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/40 p-4">
-          <form onSubmit={createInvoice} className="my-6 w-full max-w-xl rounded-2xl bg-white shadow-xl">
+          <form onSubmit={createInvoice} className="my-6 w-full max-w-2xl rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
-              <div>
-                <h2 className="text-lg font-bold">Create New Invoice</h2>
-                <p className="mt-1 text-sm text-slate-500">Select a customer and add an item.</p>
-              </div>
-              <button type="button" onClick={() => setModalOpen(false)} aria-label="Close" className="rounded-lg p-2 hover:bg-slate-100">
-                <X size={20} />
-              </button>
+              <div><h2 className="text-lg font-bold">Create New Invoice</h2><p className="mt-1 text-sm text-slate-500">Choose an active customer and product.</p></div>
+              <button type="button" onClick={() => setModalOpen(false)} aria-label="Close" className="rounded-lg p-2 hover:bg-slate-100"><X size={20} /></button>
             </div>
-
             <div className="space-y-4 p-5">
+              {activeCustomers.length === 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Add an active customer before creating an invoice.</p>}
+              {activeProducts.length === 0 && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Add an active product before creating an invoice.</p>}
               <Field label="Customer">
-                <select value={customer} onChange={(e) => setCustomer(e.target.value)} className="field">
-                  {customerOptions.map((name) => <option key={name}>{name}</option>)}
+                <select required value={customerId} onChange={(e) => setCustomerId(e.target.value)} className="field" disabled={activeCustomers.length === 0}>
+                  <option value="">Select customer</option>
+                  {activeCustomers.map((customer) => <option key={customer._id} value={customer._id}>{customer.company ? `${customer.company} — ${customer.name}` : customer.name}</option>)}
                 </select>
               </Field>
-
               <Field label="Due Date">
-                <input type="date" required value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="field" />
+                <input type="date" required min={new Date().toISOString().slice(0, 10)} value={dueDate} onChange={(e) => setDueDate(e.target.value)} className="field" />
               </Field>
-
               <Field label="Product">
-                <select value={selectedProduct} onChange={(e) => setSelectedProduct(e.target.value)} className="field">
-                  {productOptions.map((product) => (
-                    <option key={product.name} value={product.name}>
-                      {product.name} — {money(product.price)}
-                    </option>
-                  ))}
+                <select required value={selectedProductId} onChange={(e) => setSelectedProductId(e.target.value)} className="field" disabled={activeProducts.length === 0}>
+                  <option value="">Select product</option>
+                  {activeProducts.map((product) => <option key={product._id} value={product._id}>{product.name} ({product.sku}) — {money(product.price)}</option>)}
                 </select>
               </Field>
-
+              {selectedProduct && <p className="text-xs text-slate-500">Current recorded stock: {selectedProduct.stockQuantity} {selectedProduct.unit || "piece"}. The backend validates product status and calculates the invoice total.</p>}
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Quantity">
                   <input type="number" required min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="field" />
                 </Field>
-
                 <Field label="Discount (₹)">
                   <input type="number" required min="0" step="0.01" value={discount} onChange={(e) => setDiscount(e.target.value)} className="field" />
                 </Field>
               </div>
-
+              <Field label="Tax (%)">
+                <input type="number" required min="0" max="100" step="0.01" value={taxPercent} onChange={(e) => setTaxPercent(e.target.value)} className="field" />
+              </Field>
+              <Field label="Notes (optional)">
+                <textarea maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} className="field min-h-20" placeholder="Payment terms or delivery notes..." />
+              </Field>
               <div className="rounded-xl bg-slate-50 p-4">
-                <div className="flex justify-between text-sm text-slate-600">
-                  <span>Subtotal</span>
-                  <span>{money(subtotal)}</span>
-                </div>
-                <div className="mt-2 flex justify-between text-sm text-slate-600">
-                  <span>Discount</span>
-                  <span>- {money(Math.min(discountValue, subtotal))}</span>
-                </div>
-                <div className="mt-3 flex justify-between border-t border-slate-200 pt-3 font-bold">
-                  <span>Invoice Total</span>
-                  <span className="text-blue-700">{money(total)}</span>
-                </div>
+                <div className="flex justify-between text-sm text-slate-600"><span>Subtotal estimate</span><span>{money(subtotal)}</span></div>
+                <div className="mt-2 flex justify-between text-sm text-slate-600"><span>Discount</span><span>- {money(discountValue)}</span></div>
+                <div className="mt-2 flex justify-between text-sm text-slate-600"><span>Tax estimate ({taxValue}%)</span><span>{money(estimatedTax)}</span></div>
+                <div className="mt-3 flex justify-between border-t border-slate-200 pt-3 font-bold"><span>Estimated Total</span><span className="text-blue-700">{money(estimatedTotal)}</span></div>
+                <p className="mt-2 text-xs text-slate-500">Final amounts are calculated and validated by the backend.</p>
               </div>
             </div>
-
             {error && <p role="alert" className="mx-5 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-
             <div className="flex justify-end gap-3 border-t border-slate-100 p-5">
-              <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold">
-                Cancel
-              </button>
-              <button type="submit" className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">
-                Create Invoice
-              </button>
+              <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold">Cancel</button>
+              <button type="submit" disabled={saving || activeCustomers.length === 0 || activeProducts.length === 0} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{saving ? "Creating..." : "Create Invoice"}</button>
             </div>
           </form>
         </div>
@@ -554,64 +615,40 @@ export default function InvoicesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/40 p-4">
           <div className="my-6 w-full max-w-lg rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 p-5">
-              <div>
-                <h2 className="text-lg font-bold">{viewInvoice.number}</h2>
-                <p className="mt-1 text-sm text-slate-500">{viewInvoice.customer}</p>
-              </div>
-              <button onClick={() => setViewInvoice(null)} aria-label="Close details" className="rounded-lg p-2 hover:bg-slate-100">
-                <X size={20} />
-              </button>
+              <div><h2 className="text-lg font-bold">{viewInvoice.invoiceNumber}</h2><p className="mt-1 text-sm text-slate-500">{customerLabel(viewInvoice.customer, viewInvoice.customerName)}</p></div>
+              <button onClick={() => setViewInvoice(null)} aria-label="Close details" className="rounded-lg p-2 hover:bg-slate-100"><X size={19} /></button>
             </div>
-
             <div className="space-y-4 p-5">
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-500">Invoice date</span>
-                <span>{dateLabel(viewInvoice.date)}</span>
-              </div>
-              <div className="flex justify-between text-sm">
-                <span className="text-slate-500">Due date</span>
-                <span>{dateLabel(viewInvoice.dueDate)}</span>
-              </div>
-
+              <div className="flex justify-between gap-4 text-sm"><span className="text-slate-500">Invoice date</span><span>{dateLabel(viewInvoice.issueDate)}</span></div>
+              <div className="flex justify-between gap-4 text-sm"><span className="text-slate-500">Due date</span><span>{dateLabel(viewInvoice.dueDate)}</span></div>
+              <div className="flex justify-between gap-4 text-sm"><span className="text-slate-500">Status</span><strong>{getDisplayStatus(viewInvoice)}</strong></div>
+              <div className="flex justify-between gap-4 text-sm"><span className="text-slate-500">Payment status</span><strong>{viewInvoice.paymentStatus}</strong></div>
               <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {viewInvoice.items.map((item) => (
-                  <div key={item.id} className="flex justify-between gap-3 p-3 text-sm">
-                    <div>
-                      <p className="font-medium">{item.product}</p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        {item.qty} × {money(item.price)}
-                      </p>
-                    </div>
-                    <p className="font-semibold">{money(item.qty * item.price)}</p>
+                {(viewInvoice.items || []).map((item, index) => (
+                  <div key={`${viewInvoice._id}-${index}`} className="flex justify-between gap-3 p-3 text-sm">
+                    <div><p className="font-medium">{productLabel(item)}</p><p className="mt-1 text-xs text-slate-500">{item.quantity} × {money(item.unitPrice)}</p></div>
+                    <p className="font-semibold">{money(item.lineTotal)}</p>
                   </div>
                 ))}
               </div>
-
-              <div className="flex justify-between border-t border-slate-200 pt-4 font-bold">
-                <span>Total</span>
-                <span>{money(invoiceTotal(viewInvoice))}</span>
+              <div className="space-y-2 border-t border-slate-200 pt-4 text-sm">
+                <div className="flex justify-between"><span>Subtotal</span><span>{money(viewInvoice.subtotal)}</span></div>
+                <div className="flex justify-between"><span>Discount</span><span>- {money(viewInvoice.discountAmount)}</span></div>
+                <div className="flex justify-between"><span>Tax</span><span>{money(viewInvoice.taxAmount)}</span></div>
+                <div className="flex justify-between font-bold"><span>Total</span><span>{money(viewInvoice.totalAmount)}</span></div>
+                <div className="flex justify-between"><span>Amount paid</span><span>{money(viewInvoice.amountPaid)}</span></div>
+                <div className="flex justify-between font-semibold"><span>Outstanding</span><span>{money(Math.max(0, viewInvoice.totalAmount - viewInvoice.amountPaid))}</span></div>
               </div>
-
-              <Field label="Update Demo Status">
-                <select
-                  value={viewInvoice.status}
-                  onChange={(e) => updateStatus(viewInvoice.id, e.target.value as Invoice["status"])}
-                  className="field"
-                >
-                  <option value="Pending">Pending</option>
-                  <option value="Paid">Paid</option>
-                  <option value="Overdue">Overdue</option>
-                </select>
-              </Field>
+              {viewInvoice.notes && <p className="rounded-lg bg-slate-50 p-3 text-sm"><strong>Notes:</strong> {viewInvoice.notes}</p>}
+              {isAdmin && viewInvoice.status === "Draft" && (
+                <button disabled={issuingId === viewInvoice._id} onClick={() => void issueInvoice(viewInvoice)} className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 font-semibold text-white disabled:opacity-60">
+                  <Send size={17} />{issuingId === viewInvoice._id ? "Issuing..." : "Issue Invoice"}
+                </button>
+              )}
             </div>
-
             <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 p-5">
-              <button onClick={() => printInvoice(viewInvoice)} className="flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold">
-                <Printer size={17} /> Print
-              </button>
-              <button onClick={() => setViewInvoice(null)} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white">
-                Close
-              </button>
+              <button onClick={() => printInvoice(viewInvoice)} className="flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold"><Printer size={17} /> Print</button>
+              <button onClick={() => setViewInvoice(null)} className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white">Close</button>
             </div>
           </div>
         </div>
@@ -629,7 +666,7 @@ function SummaryCard({
   title: string;
   value: string;
   detail: string;
-  icon: React.ReactNode;
+  icon: ReactNode;
 }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -643,13 +680,7 @@ function SummaryCard({
   );
 }
 
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block text-sm font-medium text-slate-700">
       {label}
