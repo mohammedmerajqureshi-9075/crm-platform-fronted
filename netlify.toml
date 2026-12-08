@@ -1,0 +1,2 @@
+[build.environment]
+  NEXT_PUBLIC_API_URL = "https://distribuflow-backend.onrender.com/"
